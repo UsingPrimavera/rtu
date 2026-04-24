@@ -1,0 +1,21 @@
+P6:
+  url: https://example.com/p6ws #P6 web services url
+  username: #P6 username. optional. if neither username nor password are included, will be requested at runtime
+  password: #P6 password. optional. do not enter manually, use encrypt mode.
+  databaseInstanceId: 1 #database instance ID from admin settings
+  tempActualsUDFTitle: Temp Actual #Title of the Resource Assignment UDF that will be used to store actual units
+  transformProjectCodeTitle: Transform #Project Code Title to mark projects to be transformed
+  transformProjectCodeValue: Yes #Project Code Value to mark projects to be transformed
+  newResourceUDFTitle: New Resource ID #Resource UDF Title used to mark the replacement labor resource
+  nonce: true # P6 WS nonce setting - true/false
+  timestamp: true # P6 WS timestamp setting - true/false
+  created: true # P6 WS created setting - true/false
+
+Log:
+  filepath: C:\logs #directory to store log files in if an absolute path is not given, it will be relative to the cwd
+
+Settings:
+  loggingLevel: info #error/info/debug
+  logToConsole: true #true/false
+  updatePeriods: false #true/false
+

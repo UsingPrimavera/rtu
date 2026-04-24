@@ -1,0 +1,16 @@
+P6:
+  url: ws url
+  username: user
+  password: pass
+  databaseInstanceId: 1
+  tempActualsUDFTitle: Actual Temp
+  transformProjectCodeTitle: Transform
+  transformProjectCodeValue: 01
+  newResourceUDFTitle: New Resource IDx
+  nonce: true
+  timestamp: true
+  created: true
+Log:
+  filepath: ./
+Settings:
+  loggingLevel: info

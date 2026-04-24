@@ -1,0 +1,21 @@
+P6:
+  url: http://ple-up-wls:8306/p6ws #P6 web services url
+  username: admin     #P6 username. optional. if neither username nor password are included, will be requested at runtime
+  password: Welcome1  #P6 password. optional. do not enter manually, use encrypt mode.
+  databaseInstanceId: 1 #database instance ID from admin settings
+  tempActualsUDFTitle: "Temporary Actuals" #Title of the Resource Assignment UDF that will be used to store actual units
+  transformProjectCodeTitle: "Batch Process" #Project Code Title to mark projects to be transformed
+  transformProjectCodeValue: 01 #Project Code Value to mark projects to be transformed
+  newResourceUDFTitle: "Replacement Resource" #Resource UDF Title used to mark the replacement labor resource
+  nonce: true # P6 WS nonce setting - true/false
+  timestamp: true # P6 WS timestamp setting - true/false
+  created: true # P6 WS created setting - true/false
+
+Log:
+  filepath: ~/src/work/des/rtu/tmp/logs #directory to store log files in if an absolute path is not given, it will be relative to the cwd
+
+Settings:
+  loggingLevel: debug #error/info/debug
+  logToConsole: true #true/false
+  updatePeriods: true #true/false
+

@@ -1,0 +1,12 @@
+# Dependencies
+node_modules/
+
+# Build
+build/
+out/
+
+# Test
+coverage/
+tmp/
+*.log
+.compound-engineering/*.local.yaml

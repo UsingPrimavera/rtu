@@ -1,0 +1,16 @@
+P6:
+  url:
+  username:
+  password:
+  databaseInstanceId: 1
+  tempActualsUDFTitle: Actual Temp
+  transformProjectCodeTitle: Transform
+  transformProjectCodeValue: Yes
+  newResourceUDFTitle: New Resource ID
+  nonce: true
+  timestamp: true
+  created: true
+Log:
+  filepath: ./
+Settings:
+  loggingLevel: info
