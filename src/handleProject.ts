@@ -2,7 +2,7 @@ import { AppError } from './AppError.js';
 import { Low } from "lowdb";
 import { none } from "ramda";
 import { Settings } from "./Settings";
-import { Data, DataProject } from "./types/types.js";
+import { Data, DataProject, SagaStage } from "./types/types.js";
 import { readResourceAssignments } from "./ws/ResourceAssignment/readResourceAssignments.js";
 import { ResourceAssignment } from "./ws/ResourceAssignment/types";
 import { updateResourceAssignments } from "./ws/ResourceAssignment/updateResourceAssignments.js";
@@ -13,6 +13,15 @@ import { createUDFValues } from "./ws/UDFValue/createUDFValues.js";
 import { readUDFValues } from "./ws/UDFValue/readUDFValues.js";
 import { UDFValue } from "./ws/UDFValue/types.js";
 
+async function writeStage(db: Low<Data>, pOId: number, stage: SagaStage): Promise<void> {
+  const entry = db.data!.projects.find((p) => p.ProjectId == pOId);
+  if (entry) {
+    entry.Stage = stage;
+    entry.StageTimestamp = new Date().toISOString();
+    await db.write();
+  }
+}
+
 export async function handleProject(
   settings: Settings["Settings"],
   db: Low<Data>,
@@ -20,7 +29,8 @@ export async function handleProject(
   p6Client,
   tempActualUDFTypeObjectId: number,
   resourceMap: { ObjectId: number; newObjectId: number | undefined }[],
-  proj
+  proj,
+  isBaseline: boolean
 ) {
   const pOId = proj.ObjectId;
   const projectId = proj.Id;
@@ -74,8 +84,16 @@ export async function handleProject(
       const raWithCurve = raWithActuals
         .filter((ra) => ra.ActualCurve !== "")
         .map((ra) => ({ ObjectId: ra.ObjectId, ActualCurve: ra.ActualCurve }));
-      //push to db data object
-      db.data!.projects.push({ ProjectId: pOId, ResourceAssignments: raWithCurve });
+      //push to db data object with saga fields
+      db.data!.projects.push({
+        ProjectId: pOId,
+        ProjectStringId: proj.Id,
+        ProjectName: proj.Name,
+        IsBaseline: isBaseline,
+        Stage: "CURVES_SAVED",
+        StageTimestamp: new Date().toISOString(),
+        ResourceAssignments: raWithCurve
+      });
       //write curves to file
       await db.write();
     }
@@ -108,9 +126,9 @@ export async function handleProject(
         ResourceAssignmentObjectId: p.ResourceAssignmentObjectId,
         FinancialPeriodObjectId: p.FinancialPeriodObjectId
       }));
-      
+
       if (settings.updatePeriods == "true") {
-        
+
         //update all returned period actuals as there can be a problem deleting them if this isn't done
         logger.info({
           label: `${projectId} - updateRAPeriodActuals`,
@@ -125,6 +143,8 @@ export async function handleProject(
           message: `returned ${updateRAPeriodActuals}`
         });
       }
+
+      await writeStage(db, pOId, "PERIOD_ACTUALS_DELETED");
 
       //delete periodActuals
       logger.info({
@@ -145,7 +165,7 @@ export async function handleProject(
     const existingTempActuals = await readUDFValues(
       p6Client,
       ["ForeignObjectId", "Double"],
-      `UDFTypeObjectId = ${tempActualUDFTypeObjectId} 
+      `UDFTypeObjectId = ${tempActualUDFTypeObjectId}
              AND ProjectObjectId = ${pOId}`
     );
     logger.info({
@@ -171,6 +191,8 @@ export async function handleProject(
       label: `${projectId} - tempActualsToCreate`,
       message: JSON.stringify(tempActualsToCreate)
     });
+
+    await writeStage(db, pOId, "TEMP_UDFS_CREATED");
 
     //create Temp Actual UDF Values with the current Actual Units of each Resource Assignment
     logger.info({
@@ -214,6 +236,8 @@ export async function handleProject(
       message: JSON.stringify(raToUpdate)
     });
 
+    await writeStage(db, pOId, "ACTUALS_ZEROED");
+
     //update the resource assignment Actual Units to 0
     logger.info({
       label: `${projectId}`,
@@ -229,7 +253,7 @@ export async function handleProject(
       label: `${projectId}`,
       message: "reading Resource Assignments with no Actuals"
     });
-   
+
     //read all resource assignments with resources to update that have no actuals after updating.
     //This should now return the same number of resource assignments as the original call.
     const raNoActuals = await readResourceAssignments(
@@ -266,6 +290,8 @@ export async function handleProject(
       label: `${projectId} - raNewResources`,
       message: JSON.stringify(raNewResources)
     });
+
+    await writeStage(db, pOId, "NEW_RESOURCE_APPLIED");
 
     //update all resource assignments with their new resources and original actuals
     logger.info({
