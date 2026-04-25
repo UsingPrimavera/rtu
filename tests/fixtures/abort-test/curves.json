@@ -1,0 +1,13 @@
+{
+  "projects": [
+    {
+      "ProjectId": 1001,
+      "ProjectStringId": "PROJ-001",
+      "ProjectName": "Test Project",
+      "IsBaseline": false,
+      "Stage": "ACTUALS_ZEROED",
+      "StageTimestamp": "2026-04-25T10:00:00.000Z",
+      "ResourceAssignments": []
+    }
+  ]
+}

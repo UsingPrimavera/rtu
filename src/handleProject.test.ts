@@ -11,5 +11,5 @@ test("error test", async () => {
   const db = await openDB(`${process.cwd()}/curves.json`);
   const logger = createLogger(settings);
   const p6Client = createP6Client(p6Settings);
-  await expect(handleProject(settings.Settings, db, logger, p6Client, 1, [], {})).rejects.toThrow();
+  await expect(handleProject(settings.Settings, db, logger, p6Client, 1, [], {}, false)).rejects.toThrow();
 });
