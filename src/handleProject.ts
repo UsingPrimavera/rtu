@@ -2,7 +2,7 @@ import { AppError } from './AppError.js';
 import { Low } from "lowdb";
 import { none } from "ramda";
 import { Settings } from "./Settings";
-import { Data, DataProject, SagaStage } from "./types/types.js";
+import { Data, DataProject, DryRunProjectReport, SagaStage } from "./types/types.js";
 import { readResourceAssignments } from "./ws/ResourceAssignment/readResourceAssignments.js";
 import { ResourceAssignment } from "./ws/ResourceAssignment/types";
 import { updateResourceAssignments } from "./ws/ResourceAssignment/updateResourceAssignments.js";
@@ -30,8 +30,9 @@ export async function handleProject(
   tempActualUDFTypeObjectId: number,
   resourceMap: { ObjectId: number; newObjectId: number | undefined }[],
   proj,
-  isBaseline: boolean
-) {
+  isBaseline: boolean,
+  isDryRun?: boolean
+): Promise<DryRunProjectReport | void> {
   const pOId = proj.ObjectId;
   const projectId = proj.Id;
   logger.info({
@@ -76,26 +77,28 @@ export async function handleProject(
       label: `${projectId} - raWithActuals`,
       message: JSON.stringify(raWithActuals)
     });
-    //if no curve data is found for this project in the db
-    /* istanbul ignore next - this line has been tested, but the coverage report shows up strange*/
-    if (none((project: DataProject) => project.ProjectId == pOId)(db.data!.projects)) {
-      //get any returned RAs that have a manual Actual Curve
-      /* istanbul ignore next - there seems to be an issue with code coverage on maps */
-      const raWithCurve = raWithActuals
-        .filter((ra) => ra.ActualCurve !== "")
-        .map((ra) => ({ ObjectId: ra.ObjectId, ActualCurve: ra.ActualCurve }));
-      //push to db data object with saga fields
-      db.data!.projects.push({
-        ProjectId: pOId,
-        ProjectStringId: proj.Id,
-        ProjectName: proj.Name,
-        IsBaseline: isBaseline,
-        Stage: "CURVES_SAVED",
-        StageTimestamp: new Date().toISOString(),
-        ResourceAssignments: raWithCurve
-      });
-      //write curves to file
-      await db.write();
+    if (!isDryRun) {
+      //if no curve data is found for this project in the db
+      /* istanbul ignore next - this line has been tested, but the coverage report shows up strange*/
+      if (none((project: DataProject) => project.ProjectId == pOId)(db.data!.projects)) {
+        //get any returned RAs that have a manual Actual Curve
+        /* istanbul ignore next - there seems to be an issue with code coverage on maps */
+        const raWithCurve = raWithActuals
+          .filter((ra) => ra.ActualCurve !== "")
+          .map((ra) => ({ ObjectId: ra.ObjectId, ActualCurve: ra.ActualCurve }));
+        //push to db data object with saga fields
+        db.data!.projects.push({
+          ProjectId: pOId,
+          ProjectStringId: proj.Id,
+          ProjectName: proj.Name,
+          IsBaseline: isBaseline,
+          Stage: "CURVES_SAVED",
+          StageTimestamp: new Date().toISOString(),
+          ResourceAssignments: raWithCurve
+        });
+        //write curves to file
+        await db.write();
+      }
     }
 
     //if there are any resource assignments, check if there are any past period actuals and, if so, delete them.
@@ -144,6 +147,18 @@ export async function handleProject(
         });
       }
 
+      if (isDryRun) {
+        return {
+          projectObjectId: pOId,
+          projectId,
+          projectName: proj.Name,
+          isBaseline,
+          assignmentCount: resourceAssignments.length,
+          periodActualsCount: existingRAPeriodActuals.length,
+          warnings: []
+        };
+      }
+
       await writeStage(db, pOId, "PERIOD_ACTUALS_DELETED");
 
       //delete periodActuals
@@ -156,6 +171,17 @@ export async function handleProject(
         message: JSON.stringify(raPeriodActualsToDelete)
       });
       await deleteResourceAssignmentPeriodActuals(p6Client, raPeriodActualsToDelete);
+    }
+    if (isDryRun) {
+      return {
+        projectObjectId: pOId,
+        projectId,
+        projectName: proj.Name,
+        isBaseline,
+        assignmentCount: 0,
+        periodActualsCount: 0,
+        warnings: ['No resource assignments found — project would be skipped']
+      };
     }
     //check if there are any existing tempActual values, so they aren't included in the create call
     logger.info({
