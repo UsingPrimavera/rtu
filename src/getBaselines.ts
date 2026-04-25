@@ -9,7 +9,7 @@ export async function getBaselines(logger, p6Client, project) {
     });
     const baselineProjects = await readBaselineProjects(
       p6Client,
-      ["Id", "Name"],
+      ["Id", "Name", "ObjectId"],
       `OriginalProjectObjectId = ${project.ProjectObjectId}`
     );
     logger.info({

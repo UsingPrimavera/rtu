@@ -49,3 +49,25 @@ test("abort: process.exit(0) is called before any P6 calls when checkForResume r
   exitSpy.mockRestore();
   process.argv[2] = savedArgv;
 });
+
+test("dry-run: checkForResume is skipped even when curves.json has in-progress entries", async () => {
+  // @ts-ignore
+  inquirer.prompt = jest.fn().mockResolvedValue({ choice: "abort" });
+
+  const savedArgv = process.argv[2];
+  process.argv[2] = `${process.cwd()}/tests/fixtures/abort-test`;
+
+  const settings = getSettings(`${process.cwd()}/settings.yaml`);
+  const logger = createLogger(settings);
+  // P6 reads will fail (no connection); suppress that error
+  await main(logger, settings, true).catch(() => {});
+
+  expect(inquirer.prompt).not.toHaveBeenCalled();
+  process.argv[2] = savedArgv;
+});
+
+test("dry-run: rejects with AppError when P6 is unreachable", async () => {
+  const settings = getSettings(`${process.cwd()}/tests/settings-invalid.yaml`);
+  const logger = createLogger(settings);
+  await expect(main(logger, settings, true)).rejects.toThrow(AppError);
+});
