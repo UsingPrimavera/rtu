@@ -130,7 +130,7 @@ export async function handleProject(
         FinancialPeriodObjectId: p.FinancialPeriodObjectId
       }));
 
-      if (settings.updatePeriods == "true") {
+      if (settings.updatePeriods == "true" && !isDryRun) {
 
         //update all returned period actuals as there can be a problem deleting them if this isn't done
         logger.info({
