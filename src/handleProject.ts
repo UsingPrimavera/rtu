@@ -61,14 +61,6 @@ export async function handleProject(
     });
     const raWithActuals = resourceAssignments.filter((ra) => ra.ActualUnits != 0);
 
-    // // const raWithActuals = await readResourceAssignments(
-    // //   p6Client,
-    // //   ["ObjectId", "ResourceObjectId", "ActualUnits", "ResourceId", "ActivityId", "ActualCurve"],
-    // //   `ProjectObjectId = ${pOId}
-    // //     AND ActualUnits != 0
-    // //     AND ResourceObjectId in (${resourceMap.map((r) => r.ObjectId)})`
-    // // );
-
     logger.info({
       label: `${projectId} - raWithActuals`,
       message: `returned ${raWithActuals.length} values`

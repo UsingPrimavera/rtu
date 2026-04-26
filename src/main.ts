@@ -5,6 +5,7 @@ import { getBaselines } from "./getBaselines.js";
 import { getP6Settings } from "./getP6Settings.js";
 import { handleProject } from "./handleProject.js";
 import { openDB } from "./openDB.js";
+import { Settings } from "./Settings.js";
 import { DryRunProjectReport } from "./types/types.js";
 import { readProjectCodeAssignments } from "./ws/Project/ProjectCodeAssignment/readProjectCodeAssignments.js";
 import { readResources } from "./ws/Resource/readResources.js";
@@ -17,7 +18,9 @@ export async function main(logger, settings, isDryRun?: boolean) {
   try {
     logger.info({ label: "main", message: "Started" });
 
-    const db = await openDB(`${process.argv[2] || process.cwd()}/curves.json`);
+    const db = isDryRun
+      ? ({ data: { projects: [] }, write: async () => {} } as any)
+      : await openDB(`${process.argv[2] || process.cwd()}/curves.json`);
 
     if (isDryRun) {
       const validationLines: string[] = [];
@@ -90,14 +93,25 @@ export async function main(logger, settings, isDryRun?: boolean) {
             const baselineProjects = await getBaselines(logger, p6Client, project);
             const baselineReports: DryRunProjectReport[] = [];
             for (const baseline of baselineProjects) {
+              const baselineObj = { ObjectId: baseline.ObjectId, Id: baseline.Id ?? '', Name: baseline.Name ?? '' };
               try {
                 const report = await handleProject(
                   settings.Settings, db, logger, p6Client,
-                  tempActualUDFTypeObjectId, resourceMap, baseline, true, true
-                ) as DryRunProjectReport;
+                  tempActualUDFTypeObjectId, resourceMap, baselineObj, true, true
+                );
                 if (report) baselineReports.push(report);
               } catch (error) {
-                logger.error({ label: `${baseline.Id}`, message: `${error}` });
+                logger.error({ label: `${baselineObj.Id}`, message: `${error}` });
+                baselineReports.push({
+                  projectObjectId: baselineObj.ObjectId,
+                  projectId: baselineObj.Id,
+                  projectName: baselineObj.Name,
+                  isBaseline: true,
+                  assignmentCount: 0,
+                  periodActualsCount: 0,
+                  warnings: [],
+                  error: `${error}`
+                });
               }
             }
             const projObj = {
@@ -108,10 +122,23 @@ export async function main(logger, settings, isDryRun?: boolean) {
             const projectReport = await handleProject(
               settings.Settings, db, logger, p6Client,
               tempActualUDFTypeObjectId, resourceMap, projObj, false, true
-            ) as DryRunProjectReport;
+            );
             if (projectReport) groups.push({ project: projectReport, baselines: baselineReports });
           } catch (error) {
             logger.error({ label: `${project.ProjectId}`, message: `${error}` });
+            groups.push({
+              project: {
+                projectObjectId: project.ProjectObjectId,
+                projectId: project.ProjectId ?? '',
+                projectName: project.ProjectName ?? '',
+                isBaseline: false,
+                assignmentCount: 0,
+                periodActualsCount: 0,
+                warnings: [],
+                error: `${error}`
+              },
+              baselines: []
+            });
           }
         }
       }
@@ -317,7 +344,7 @@ export function compareResourceCount(newResources: Resource[], originalResources
 function printDryRunPlan(
   groups: { project: DryRunProjectReport; baselines: DryRunProjectReport[] }[],
   validationLines: string[],
-  p6Settings
+  p6Settings: Settings["P6"]
 ): void {
   const allReports = groups.flatMap((g) => [g.project, ...g.baselines]);
   const totalProjects = groups.length;
@@ -327,6 +354,7 @@ function printDryRunPlan(
   const validationWarningCount = validationLines.filter((l) => l.startsWith('⚠')).length;
   const projectWarningCount = allReports.reduce((sum, r) => sum + r.warnings.length, 0);
   const totalWarnings = validationWarningCount + projectWarningCount;
+  const errorCount = allReports.filter((r) => r.error).length;
 
   console.log('\n=== P6 Resource Transformation Utility — Dry-Run Plan ===\n');
   console.log('Configuration:');
@@ -349,15 +377,23 @@ function printDryRunPlan(
   for (const group of groups) {
     const p = group.project;
     console.log(`PROJECT: ${p.projectId} — ${p.projectName} (ObjectId: ${p.projectObjectId})`);
-    console.log(`  Assignments to update   : ${p.assignmentCount}`);
-    console.log(`  Period actuals to delete: ${p.periodActualsCount}`);
+    if (p.error) {
+      console.log(`  ✗ ERROR: ${p.error}`);
+    } else {
+      console.log(`  Assignments to update   : ${p.assignmentCount}`);
+      console.log(`  Period actuals to delete: ${p.periodActualsCount}`);
+    }
     for (const w of p.warnings) {
       console.log(`  ⚠ ${w}`);
     }
     for (const b of group.baselines) {
       console.log(`  BASELINE: ${b.projectId} — ${b.projectName} (ObjectId: ${b.projectObjectId})`);
-      console.log(`    Assignments to update   : ${b.assignmentCount}`);
-      console.log(`    Period actuals to delete: ${b.periodActualsCount}`);
+      if (b.error) {
+        console.log(`    ✗ ERROR: ${b.error}`);
+      } else {
+        console.log(`    Assignments to update   : ${b.assignmentCount}`);
+        console.log(`    Period actuals to delete: ${b.periodActualsCount}`);
+      }
       for (const w of b.warnings) {
         console.log(`    ⚠ ${w}`);
       }
@@ -372,6 +408,11 @@ function printDryRunPlan(
   console.log(`  Assignments     : ${totalAssignments}`);
   console.log(`  Period actuals  : ${totalPeriodActuals}`);
   console.log(`  Warnings        : ${totalWarnings}`);
+  console.log(`  Errors          : ${errorCount}`);
   console.log('');
-  console.log('No changes made. Review the plan above before running without dry-run.');
+  if (errorCount > 0 || totalWarnings > 0) {
+    console.log('⚠ PLAN INCOMPLETE — errors or warnings present. Review before running without dry-run.');
+  } else {
+    console.log('No changes made. Review the plan above before running without dry-run.');
+  }
 }
