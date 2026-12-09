@@ -74,7 +74,7 @@ export async function encryptPassword(settingsPath, settings) {
   writeSettings(settingsPath, newSettings);
 }
 
-/** Encrypt mode (R19): with nobody present it records a startup problem (exit 1) and never prompts. */
+/** Encrypt mode: with nobody present it records a startup problem (exit 1) and never prompts. */
 export async function runEncryptMode(
   settingsPath: string,
   settings,

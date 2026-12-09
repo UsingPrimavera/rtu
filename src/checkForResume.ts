@@ -21,7 +21,7 @@ export async function checkForResume(
     )
     .join("\n");
 
-  // Nobody is there to choose Resume or Abort, so stop without changing anything (R16).
+  // Nobody is there to choose Resume or Abort, so stop without changing anything.
   if (!isInteractive()) {
     logger.error({
       label: "checkForResume",

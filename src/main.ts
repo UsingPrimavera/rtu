@@ -9,6 +9,7 @@ import { Settings } from "./Settings.js";
 import { runStartupChecks, StartupReport } from "./startupChecks.js";
 import { Data, DataProject, DryRunProjectReport } from "./types/types.js";
 
+type PlanProject = { ObjectId: number; Id: string; Name: string };
 type PlanGroup = { project: DryRunProjectReport; baselines: DryRunProjectReport[] };
 
 /**
@@ -43,14 +44,15 @@ export async function main(
     const db = await openDB(curvesPath);
     summaryDb = db;
 
-    // Startup checks (R1, R2): everything is checked and reported together before anything changes.
-    const report = await runStartupChecks({ settings, logger, unfinished: [...db.data!.projects] });
+    // Startup checks: everything is checked and reported together before anything changes.
+    const unfinished = [...db.data!.projects];
+    const report = await runStartupChecks({ settings, logger, unfinished });
     report.warnings.forEach((warning) => logger.warn({ label: "startupChecks", message: warning }));
     if (report.problems.length > 0) {
       outcome.startupProblems.push(...report.problems);
       const unfinishedNote =
-        report.unfinished.length > 0
-          ? `\n\ncurves.json also lists ${report.unfinished.length} unfinished project(s) from an earlier run. ` +
+        unfinished.length > 0
+          ? `\n\ncurves.json also lists ${unfinished.length} unfinished project(s) from an earlier run. ` +
             "Once these problems are fixed, run RTU from a console and choose Resume."
           : "";
       logger.error({
@@ -68,15 +70,11 @@ export async function main(
     const projectCodeAssignments = report.projects;
     logger.debug({ label: "resourceMap", message: JSON.stringify(resourceMap) });
 
-    // Resume/Abort is asked only after the checks pass (KTD5).
+    // Resume/Abort is asked only after the checks pass.
     const resumeResult = await checkForResume(db, logger);
-    if (resumeResult === "abort") {
-      logger.info({ label: "main", message: "Abort chosen — no changes made" });
-      outcome.stoppedByPrompt = true;
-      return outcome;
-    }
-    if (resumeResult === "unattended-stop") {
-      // checkForResume has listed the unfinished projects; nobody was there to choose (R16)
+    // "unattended-stop": checkForResume has listed the unfinished projects; nobody was there to choose
+    if (resumeResult === "abort" || resumeResult === "unattended-stop") {
+      if (resumeResult === "abort") logger.info({ label: "main", message: "Abort chosen — no changes made" });
       outcome.stoppedByPrompt = true;
       return outcome;
     }
@@ -171,7 +169,7 @@ export async function main(
       label: "main",
       message: `finished`
     });
-    // R12: a real run that reached transformation ends with a summary, also when an error ended it
+    // a real run that reached transformation ends with a summary, also when an error ended it
     if (!outcome.isDryRun && outcome.reachedTransformation && summaryDb) logRunSummary(logger, outcome, summaryDb);
   }
 }
@@ -197,7 +195,7 @@ function recordFailure(
 }
 
 /**
- * Logs the end-of-run summary (R12): each failed project with its failed baselines nested under it, the stage each
+ * Logs the end-of-run summary: each failed project with its failed baselines nested under it, the stage each
  * reached, and what the exit code means. The code comes from exitCodeFor, the same rule the exit layer applies.
  */
 function logRunSummary(logger, outcome: RunOutcome, db: { data: Data | null }): void {
@@ -248,11 +246,11 @@ function logRunSummary(logger, outcome: RunOutcome, db: { data: Data | null }): 
 
 /**
  * Dry-run: the same startup checks as a real run, then a per-project plan when P6 could be read.
- * Its outcome gives the exit code a real run would get at startup (R13): 1 if the checks would stop it,
+ * Its outcome gives the exit code a real run would get at startup: 1 if the checks would stop it,
  * 2 if any project's plan has an error, 0 otherwise.
  */
 async function dryRun(logger, settings: Settings, curvesPath: string, outcome: RunOutcome): Promise<RunOutcome> {
-  // curves.json is only read, through a read that has no write path (R20, KTD5)
+  // curves.json is only read, through a read that has no write path
   const curvesProblems: string[] = [];
   let unfinished: DataProject[] = [];
   try {
@@ -278,15 +276,19 @@ async function dryRun(logger, settings: Settings, curvesPath: string, outcome: R
     // in-memory stand-in: handleProject's dry-run path never writes, and this db can't reach curves.json
     const db = { data: { projects: [] }, write: async () => {} } as any;
     const tempActualUDFTypeObjectId = report.tempActualUDFTypeObjectId ?? 0;
-    const plan = async (proj: { ObjectId: number; Id: string; Name: string }, isBaseline: boolean) => {
+    // logs a failed plan, records it, and returns its error report
+    const fail = (proj: PlanProject, isBaseline: boolean, error: unknown) => {
+      logger.error({ label: `${proj.Id}`, message: `${error}` });
+      outcome.failedProjects.push({ projectId: proj.Id, projectName: proj.Name, isBaseline, error: `${error}` });
+      return errorReport(proj, isBaseline, error);
+    };
+    const plan = async (proj: PlanProject, isBaseline: boolean) => {
       try {
         return (await handleProject(
           settings.Settings, db, logger, report.p6Client, tempActualUDFTypeObjectId, report.resourceMap, proj, isBaseline, true
         )) as DryRunProjectReport;
       } catch (error) {
-        logger.error({ label: `${proj.Id}`, message: `${error}` });
-        outcome.failedProjects.push({ projectId: proj.Id, projectName: proj.Name, isBaseline, error: `${error}` });
-        return errorReport(proj, isBaseline, error);
+        return fail(proj, isBaseline, error);
       }
     };
 
@@ -296,9 +298,7 @@ async function dryRun(logger, settings: Settings, curvesPath: string, outcome: R
       try {
         baselineProjects = await getBaselines(logger, report.p6Client, project);
       } catch (error) {
-        logger.error({ label: `${projObj.Id}`, message: `${error}` });
-        outcome.failedProjects.push({ projectId: projObj.Id, projectName: projObj.Name, isBaseline: false, error: `${error}` });
-        groups.push({ project: errorReport(projObj, false, error), baselines: [] });
+        groups.push({ project: fail(projObj, false, error), baselines: [] });
         continue;
       }
       const baselines: DryRunProjectReport[] = [];
@@ -309,11 +309,11 @@ async function dryRun(logger, settings: Settings, curvesPath: string, outcome: R
     }
   }
 
-  printDryRunPlan(groups, settings, report, problems, exitCodeFor(outcome, 0));
+  printDryRunPlan(groups, settings, report, unfinished, problems, exitCodeFor(outcome, 0));
   return outcome;
 }
 
-function errorReport(proj: { ObjectId: number; Id: string; Name: string }, isBaseline: boolean, error: unknown): DryRunProjectReport {
+function errorReport(proj: PlanProject, isBaseline: boolean, error: unknown): DryRunProjectReport {
   return {
     projectObjectId: proj.ObjectId,
     projectId: proj.Id,
@@ -330,6 +330,7 @@ function printDryRunPlan(
   groups: PlanGroup[],
   settings: Settings,
   report: StartupReport,
+  unfinished: DataProject[],
   problems: string[],
   exitCode: number
 ): void {
@@ -340,7 +341,7 @@ function printDryRunPlan(
   console.log(`  New Resource UDF Title  : ${p6.newResourceUDFTitle}`);
   console.log(`  Transform Project Code  : ${p6.transformProjectCodeTitle} = ${p6.transformProjectCodeValue}`);
   console.log(`  Temp Actuals UDF Title  : ${p6.tempActualsUDFTitle}`);
-  // the true/false settings as they take effect (R21)
+  // the true/false settings as they take effect
   console.log(`  nonce / timestamp / created : ${p6.nonce} / ${p6.timestamp} / ${p6.created}`);
   console.log(`  updatePeriods           : ${settings.Settings.updatePeriods}`);
   console.log(`  logToConsole            : ${settings.Settings.logToConsole}`);
@@ -350,9 +351,9 @@ function printDryRunPlan(
   if (problems.length === 0) console.log("  ✓ All startup checks passed");
   for (const problem of problems) console.log(`  ✗ ${problem}`);
   for (const warning of report.warnings) console.log(`  ⚠ ${warning}`);
-  if (report.unfinished.length > 0) {
+  if (unfinished.length > 0) {
     console.log("  Unfinished projects in curves.json:");
-    for (const entry of report.unfinished) {
+    for (const entry of unfinished) {
       console.log(
         `    ${entry.ProjectStringId} — ${entry.ProjectName}${entry.IsBaseline ? " (baseline)" : ""} — last stage: ${entry.Stage}`
       );
@@ -360,7 +361,7 @@ function printDryRunPlan(
   }
   console.log("");
 
-  // P6 could not be read: there is no plan to show (R13)
+  // P6 could not be read: there is no plan to show
   if (!report.loggedIn) {
     printBanner(exitCode);
     return;
@@ -425,7 +426,7 @@ function printDryRunPlan(
   printBanner(exitCode);
 }
 
-/** The "incomplete" banner appears only when the exit code is not 0 (R13). */
+/** The "incomplete" banner appears only when the exit code is not 0. */
 function printBanner(exitCode: number): void {
   if (exitCode === 1) {
     console.log("⚠ PLAN INCOMPLETE — a real run would stop at startup without changing anything. Fix the problems above. (exit code 1)");

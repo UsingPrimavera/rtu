@@ -17,7 +17,7 @@ export async function openDB(path): Promise<Low<Data>> {
 
 /**
  * Reads the projects in curves.json for a dry-run. It returns plain data and has no write path, so a
- * dry-run can't change the file (R20). A missing file means no unfinished projects; a file that can't
+ * dry-run can't change the file. A missing file means no unfinished projects; a file that can't
  * be read or parsed throws, because P6 may be partly changed and the caller must not report it as clean.
  */
 export function readProjectsReadOnly(path: string): DataProject[] {

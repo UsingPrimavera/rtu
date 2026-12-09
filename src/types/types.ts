@@ -13,6 +13,9 @@ export type DryRunProjectReport = {
   error?: string;
 };
 
+/** One old-to-new resource ObjectId pair. */
+export type ResourceMapEntry = { ObjectId: number; newObjectId: number };
+
 export type SagaStage =
   | "CURVES_SAVED"
   | "PERIOD_ACTUALS_DELETED"
@@ -29,8 +32,8 @@ export type DataProject = {
   StageTimestamp: string;
   ResourceAssignments: { ObjectId: number; ActualCurve: string | undefined }[];
   /**
-   * Old-to-new resource ObjectId pairs this project started with, saved at CURVES_SAVED (R18, KTD7).
+   * Old-to-new resource ObjectId pairs this project started with, saved at CURVES_SAVED.
    * A resume uses these instead of the current mapping. Missing in entries written by older versions.
    */
-  ResourceMap?: { ObjectId: number; newObjectId: number }[];
+  ResourceMap?: ResourceMapEntry[];
 };

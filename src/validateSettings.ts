@@ -5,9 +5,9 @@ import { LOGGING_LEVELS, LoggingLevel, Settings } from "./Settings.js";
 export type SettingsValidation = {
   /** typed settings, present only when there are no problems */
   settings?: Settings;
-  /** problems that stop the run before logging or any P6 connection (R3) */
+  /** problems that stop the run before logging or any P6 connection */
   problems: string[];
-  /** unknown setting names (R10); logged once the logger exists */
+  /** unknown setting names; logged once the logger exists */
   warnings: string[];
 };
 
@@ -73,7 +73,7 @@ function checkLogFolder(name: string, folder: string, cwd: string): string | und
 
 /**
  * Validates settings as parsed by getSettings (YAML failsafe schema, so every value is a string and
- * blanks are "") and converts them to real types (KTD3). Pure apart from read-only checks on the log
+ * blanks are "") and converts them to real types. Pure apart from read-only checks on the log
  * folder. All problems are collected and returned together.
  */
 export function validateSettings(raw: unknown, options: { cwd?: string } = {}): SettingsValidation {

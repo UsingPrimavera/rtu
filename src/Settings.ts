@@ -38,7 +38,7 @@ export interface Settings {
     logToConsole: boolean; //false when left out
     updatePeriods: boolean; //false when left out
   };
-  /** username or password left blank, so they must be asked for at startup (R19) */
+  /** username or password left blank, so they must be asked for at startup */
   credentialsPromptNeeded: boolean;
 }
 

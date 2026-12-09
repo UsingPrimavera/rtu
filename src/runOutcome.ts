@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from "fs";
 import { isExitPromptError } from "./isInteractive.js";
+import { readProjectsReadOnly } from "./openDB.js";
 import { SagaStage } from "./types/types.js";
 
-/** R11 exit codes: 0 success, 1 stopped before any P6 change, 2 failures but nothing left part-way, 3 P6 partly changed. */
+/** The process exit code; see EXIT_CODE_MEANINGS. */
 export type ExitCode = 0 | 1 | 2 | 3;
 
-/** What each exit code means (R11), for messages; the code itself is decided only by exitCodeFor. */
+/** What each exit code means, for messages; the code itself is decided only by exitCodeFor. */
 export const EXIT_CODE_MEANINGS: Record<ExitCode, string> = {
   0: "success: every project processed",
   1: "stopped before any P6 change",
@@ -24,7 +24,7 @@ export type FailedProject = {
   error: string;
 };
 
-/** Everything the exit code is decided from (KTD1). main fills it in; the exit layer in index.ts reads it. */
+/** Everything the exit code is decided from. main fills it in; the exit layer in index.ts reads it. */
 export type RunOutcome = {
   isDryRun: boolean;
   /** problems found before any P6 change that stop a real run */
@@ -48,18 +48,8 @@ export function createRunOutcome(isDryRun = false): RunOutcome {
   };
 }
 
-/** Only a real run that reached transformation is judged by what is left in curves.json. */
-export function needsUnfinishedCheck(outcome: RunOutcome): boolean {
-  return (
-    !outcome.isDryRun &&
-    outcome.startupProblems.length === 0 &&
-    !outcome.stoppedByPrompt &&
-    outcome.reachedTransformation
-  );
-}
-
 /**
- * Maps a run outcome to its exit code (KTD1). Stops and dry-run are decided first;
+ * Maps a run outcome to its exit code. Stops and dry-run are decided first;
  * only then is the number of unfinished curves.json entries considered.
  */
 export function exitCodeFor(outcome: RunOutcome, unfinishedEntries: number): ExitCode {
@@ -85,10 +75,8 @@ export function exitCodeFor(outcome: RunOutcome, unfinishedEntries: number): Exi
  * partly changed, so it is counted as one unfinished entry rather than reported as clean.
  */
 export function countUnfinishedEntries(curvesPath: string): number {
-  if (!existsSync(curvesPath)) return 0;
   try {
-    const data = JSON.parse(readFileSync(curvesPath, "utf8"));
-    return Array.isArray(data?.projects) ? data.projects.length : 0;
+    return readProjectsReadOnly(curvesPath).length;
   } catch {
     return 1;
   }
@@ -106,7 +94,7 @@ function describeError(error: unknown): string {
 }
 
 /**
- * The single process-exit layer (KTD2). Runs `run`, routes thrown errors, unhandled rejections and
+ * The single process-exit layer. Runs `run`, routes thrown errors, unhandled rejections and
  * uncaught exceptions through the same mapping, sets process.exitCode, then ends the logger and
  * waits for it to finish. It never calls process.exit, so the process ends when its work drains.
  */
@@ -119,7 +107,13 @@ export async function runWithExitLayer(
   let loggerEnded = false;
 
   const applyExitCode = (): ExitCode => {
-    const unfinished = needsUnfinishedCheck(outcome) ? countUnfinishedEntries(curvesPath) : 0;
+    // only a real run that reached transformation is judged by what is left in curves.json
+    const needsUnfinishedCheck =
+      !outcome.isDryRun &&
+      outcome.startupProblems.length === 0 &&
+      !outcome.stoppedByPrompt &&
+      outcome.reachedTransformation;
+    const unfinished = needsUnfinishedCheck ? countUnfinishedEntries(curvesPath) : 0;
     const code = exitCodeFor(outcome, unfinished);
     process.exitCode = code;
     return code;
@@ -140,7 +134,7 @@ export async function runWithExitLayer(
     await run();
   } catch (error) {
     if (isExitPromptError(error)) {
-      // Ctrl+C at a prompt: the person chose to stop, like Abort (R11 exit 1)
+      // Ctrl+C at a prompt: the person chose to stop, like Abort (exit 1)
       logger.info({ label: "exit", message: "stopped at a prompt (Ctrl+C) — no changes made" });
       outcome.stoppedByPrompt = true;
     } else {

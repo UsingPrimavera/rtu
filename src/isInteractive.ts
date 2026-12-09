@@ -1,5 +1,5 @@
 /**
- * A person is present only when both the console's input and output are interactive (KTD4).
+ * A person is present only when both the console's input and output are interactive.
  * Every prompt checks this first, so a scheduled or piped run never waits for an answer.
  */
 export function isInteractive(): boolean {

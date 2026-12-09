@@ -15,7 +15,7 @@ const curvesPath = `${baseDir}/curves.json`;
 dotenv.config({ path: envPath });
 
 //load settings from the settings file either from same directory as the application, or specified via command line.
-//They are checked before logging starts (R3), so problems with them, or with reading the file, go to the console.
+//They are checked before logging starts, so problems with them, or with reading the file, go to the console.
 let rawSettings;
 let settings;
 let settingsWarnings: string[] = [];
@@ -40,7 +40,7 @@ try {
 }
 
 if (logger) {
-  //unknown setting names were kept until the logger existed (R10)
+  //unknown setting names were kept until the logger existed
   settingsWarnings.forEach((warning) => logger.warn({ label: "settings", message: warning }));
 
   const outcome = createRunOutcome(mode === "dry-run");

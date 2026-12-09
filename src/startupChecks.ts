@@ -2,7 +2,7 @@ import { createP6Client } from "./createP6Client.js";
 import { getP6Settings } from "./getP6Settings.js";
 import { isExitPromptError, isInteractive } from "./isInteractive.js";
 import { Settings } from "./Settings.js";
-import { DataProject } from "./types/types.js";
+import { DataProject, ResourceMapEntry } from "./types/types.js";
 import { readProjectCodeAssignments } from "./ws/Project/ProjectCodeAssignment/readProjectCodeAssignments.js";
 import { ProjectCodeAssignment } from "./ws/Project/ProjectCodeAssignment/types.js";
 import { readResources } from "./ws/Resource/readResources.js";
@@ -10,20 +10,14 @@ import { Resource } from "./ws/Resource/types.js";
 import { readUDFTypeByTitle } from "./ws/UDFType/readUDFTypes.js";
 import { readUDFValues } from "./ws/UDFValue/readUDFValues.js";
 
-export type ResourceMapEntry = { ObjectId: number; newObjectId: number };
-
-/** What the startup checks found (KTD5). Both real runs and dry-runs use it (R1). */
+/** What the startup checks found. Both real runs and dry-runs use it. */
 export type StartupReport = {
-  /** every problem that stops a real run, reported together (R2) */
+  /** every problem that stops a real run, reported together */
   problems: string[];
-  /** worth knowing, but not a reason to stop (e.g. R22) */
+  /** worth knowing, but not a reason to stop (e.g. no projects marked for transformation) */
   warnings: string[];
-  /** projects an earlier run left unfinished in curves.json */
-  unfinished: DataProject[];
   /** P6 answered the first read with the given login, so the plan can be read */
   loggedIn: boolean;
-  /** settings with the password decrypted (or typed in); present once login was attempted */
-  p6Settings?: Settings["P6"];
   p6Client?: ReturnType<typeof createP6Client>;
   /** old-to-new resource ObjectIds for every mapping that passed its checks */
   resourceMap: ResourceMapEntry[];
@@ -37,7 +31,7 @@ type Logger = {
   debug: (entry: { label: string; message: string }) => unknown;
 };
 
-/** Values containing a quote can't be put in a P6 filter safely, so they never reach one (KTD6). */
+/** Values containing a quote can't be put in a P6 filter safely, so they never reach one. */
 const hasQuote = (value: string) => value.includes("'");
 const normalise = (value: string) => value.trim().toUpperCase();
 const quoteList = (values: string[]) => values.map((v) => `'${v}'`).join(",");
@@ -46,7 +40,7 @@ const NETWORK_ERROR =
   /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|EAI_AGAIN|socket hang up|getaddrinfo|status code 404|404 Not Found/i;
 const LOGIN_ERROR = /authenticat|unauthori[sz]ed|status code 401|\b401\b|invalid user|user ?name or password|login|credential/i;
 
-/** Says which of the R9 cases a failed first P6 read was. */
+/** Says whether a failed first P6 read was unreachable P6, a rejected login, or something else. */
 export function classifyLoginFailure(error: unknown, url: string): string {
   const text = `${error}`;
   if (NETWORK_ERROR.test(text)) {
@@ -62,7 +56,7 @@ export function classifyLoginFailure(error: unknown, url: string): string {
 }
 
 /**
- * Runs every startup check in KTD5 order and returns what it found. It only reads: it makes no
+ * Runs every startup check in order and returns what it found. It only reads: it makes no
  * create, update or delete call to P6 and never writes curves.json.
  *
  * @param unfinished projects already read from curves.json by the caller (a real run's db, or the
@@ -77,14 +71,13 @@ export async function runStartupChecks(args: {
   const report: StartupReport = {
     problems: [],
     warnings: [],
-    unfinished,
     loggedIn: false,
     resourceMap: [],
     projects: []
   };
   const { problems, warnings } = report;
 
-  // R19: blank credentials can only be asked for when a person is present
+  // blank credentials can only be asked for when a person is present
   const cannotLogIn = settings.credentialsPromptNeeded && !isInteractive();
   if (cannotLogIn) {
     problems.push(
@@ -119,11 +112,10 @@ export async function runStartupChecks(args: {
     );
     return report;
   }
-  report.p6Settings = p6Settings;
   const p6Client = createP6Client(p6Settings);
   report.p6Client = p6Client;
 
-  // the first P6 read doubles as the reachability and login check (R9)
+  // the first P6 read doubles as the reachability and login check
   let udfValues: { ForeignObjectId: number; Text?: string }[];
   try {
     logger.info({ label: "startupChecks", message: "reading New Resource UDF values" });
@@ -140,7 +132,7 @@ export async function runStartupChecks(args: {
   report.loggedIn = true;
   logger.info({ label: "startupChecks", message: `returned ${udfValues.length} New Resource UDF values` });
 
-  // R7
+  // there must be at least one mapping to transform
   if (udfValues.length === 0) {
     problems.push(
       `no resources have a value in the '${p6Settings.newResourceUDFTitle}' UDF, so there is nothing to transform. ` +
@@ -148,7 +140,7 @@ export async function runStartupChecks(args: {
     );
   }
 
-  // R8
+  // the Temp Actuals UDF type must exist
   try {
     report.tempActualUDFTypeObjectId = await readUDFTypeByTitle(p6Client, p6Settings.tempActualsUDFTitle);
   } catch (error) {
@@ -168,7 +160,7 @@ export async function runStartupChecks(args: {
     }
   }
 
-  // R22
+  // projects marked for transformation; none is only a warning
   try {
     report.projects = await readProjectCodeAssignments(
       p6Client,
@@ -191,32 +183,33 @@ export async function runStartupChecks(args: {
 }
 
 /**
- * Resolves each UDF value to a P6 resource (R4, R5, R6, R23, KTD6). Matching is exact; anything left
- * unmatched gets a bounded second lookup for a near-match so the problem can say "did you mean".
+ * Resolves each UDF value to a P6 resource. Matching is exact; anything left unmatched gets a bounded
+ * second lookup for a near-match so the problem can say "did you mean". Several old resources may map
+ * to one new one; chains and self-maps are problems.
  */
 async function resolveMappings(
   p6Client,
   udfValues: { ForeignObjectId: number; Text?: string }[]
 ): Promise<{ resourceMap: ResourceMapEntry[]; mappingProblems: string[] }> {
-  const mappingProblems: string[] = [];
-
-  // old resources' Ids, so each problem can name the old resource
-  const oldIds = [...new Set(udfValues.map((u) => u.ForeignObjectId))];
-  const oldResources: Resource[] = await readResources(p6Client, ["Id", "ObjectId"], `ObjectId IN (${oldIds.join(",")})`);
-  const oldName = (objectId: number) =>
-    oldResources.find((r) => r.ObjectId === objectId)?.Id ?? `resource with ObjectId ${objectId}`;
+  // each problem names its old resource; those names are read only once there are problems
+  const pending: { objectId: number; describe: (oldName: string) => string }[] = [];
 
   const usable = udfValues.filter((u) => {
     const text = u.Text ?? "";
     if (text.trim() === "") {
-      mappingProblems.push(`old resource ${oldName(u.ForeignObjectId)}: its New Resource UDF value is blank`);
+      pending.push({
+        objectId: u.ForeignObjectId,
+        describe: (old) => `old resource ${old}: its New Resource UDF value is blank`
+      });
       return false;
     }
     if (hasQuote(text)) {
-      mappingProblems.push(
-        `old resource ${oldName(u.ForeignObjectId)}: New Resource UDF value "${text}" contains a quote, ` +
+      pending.push({
+        objectId: u.ForeignObjectId,
+        describe: (old) =>
+          `old resource ${old}: New Resource UDF value "${text}" contains a quote, ` +
           "which a P6 resource ID can't be matched on. Correct the UDF value."
-      );
+      });
       return false;
     }
     return true;
@@ -225,47 +218,68 @@ async function resolveMappings(
   const texts = [...new Set(usable.map((u) => u.Text as string))];
   const exact: Resource[] =
     texts.length > 0 ? await readResources(p6Client, ["Id", "ObjectId"], `Id IN (${quoteList(texts)})`) : [];
+  const exactById = firstBy(exact, (r) => r.Id);
 
-  const unmatched = usable.filter((u) => !exact.some((r) => r.Id === u.Text));
+  const unmatched = usable.filter((u) => !exactById.has(u.Text));
   const nearMatches = await findNearMatches(p6Client, unmatched.map((u) => u.Text as string), exact);
 
-  const candidates: { ObjectId: number; text: string; newObjectId: number; newId: string }[] = [];
+  const candidates: { ObjectId: number; newObjectId: number; newId: string }[] = [];
   for (const u of usable) {
     const text = u.Text as string;
-    const found = exact.find((r) => r.Id === text);
+    const found = exactById.get(text);
     if (found) {
-      candidates.push({ ObjectId: u.ForeignObjectId, text, newObjectId: found.ObjectId as number, newId: text });
+      candidates.push({ ObjectId: u.ForeignObjectId, newObjectId: found.ObjectId as number, newId: text });
       continue;
     }
     const near = nearMatches.get(normalise(text));
-    mappingProblems.push(
-      `old resource ${oldName(u.ForeignObjectId)}: New Resource UDF value "${text}" ` +
+    pending.push({
+      objectId: u.ForeignObjectId,
+      describe: (old) =>
+        `old resource ${old}: New Resource UDF value "${text}" ` +
         (near
           ? `does not exactly match any P6 resource ID. Did you mean "${near}"? Correct the UDF value.`
           : "does not match any P6 resource ID. Correct the UDF value or create the resource.")
-    );
+    });
   }
 
-  // R23: chains and self-maps. Merges (several old resources to one new one) are allowed (R6).
   const oldObjectIds = new Set(udfValues.map((u) => u.ForeignObjectId));
   const resourceMap: ResourceMapEntry[] = [];
   for (const c of candidates) {
     if (c.newObjectId === c.ObjectId) {
-      mappingProblems.push(
-        `old resource ${oldName(c.ObjectId)} is mapped to itself. Clear or correct its New Resource UDF value.`
-      );
+      pending.push({
+        objectId: c.ObjectId,
+        describe: (old) => `old resource ${old} is mapped to itself. Clear or correct its New Resource UDF value.`
+      });
     } else if (oldObjectIds.has(c.newObjectId)) {
-      mappingProblems.push(
-        `old resource ${oldName(c.ObjectId)} maps to ${c.newId}, which is itself mapped to another resource. ` +
+      pending.push({
+        objectId: c.ObjectId,
+        describe: (old) =>
+          `old resource ${old} maps to ${c.newId}, which is itself mapped to another resource. ` +
           "Chains aren't allowed: map it straight to the final resource, or clear the UDF value on " +
           `${c.newId}.`
-      );
+      });
     } else {
       resourceMap.push({ ObjectId: c.ObjectId, newObjectId: c.newObjectId });
     }
   }
 
+  if (pending.length === 0) return { resourceMap, mappingProblems: [] };
+
+  // the old resources' Ids, so each problem can name its old resource
+  const oldIds = [...new Set(pending.map((p) => p.objectId))];
+  const oldResources: Resource[] = await readResources(p6Client, ["Id", "ObjectId"], `ObjectId IN (${oldIds.join(",")})`);
+  const oldById = firstBy(oldResources, (r) => r.ObjectId);
+  const mappingProblems = pending.map((p) =>
+    p.describe(oldById.get(p.objectId)?.Id ?? `resource with ObjectId ${p.objectId}`)
+  );
   return { resourceMap, mappingProblems };
+}
+
+/** Indexes items by key, keeping the first item for each key (as Array.find would). */
+function firstBy<T, K>(items: T[], key: (item: T) => K): Map<K, T> {
+  const map = new Map<K, T>();
+  for (const item of items) if (!map.has(key(item))) map.set(key(item), item);
+  return map;
 }
 
 /**
