@@ -1,5 +1,5 @@
 import { jest } from "@jest/globals";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import inquirer from "inquirer";
 import { Low } from "lowdb";
 import { tmpdir } from "os";
@@ -93,6 +93,8 @@ function makeLogger() {
 
 // Jest runs without a console, so tests that expect the prompt arrange a person being present.
 const savedTTY = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+// the key is only checked for being set; getP6Settings (which uses it) is mocked
+const savedKey = process.env.RES_PRIVATE_KEY;
 function setPersonPresent(present: boolean) {
   process.stdin.isTTY = present as true;
   process.stdout.isTTY = present as true;
@@ -111,6 +113,7 @@ function useFolder(unfinished: boolean) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  process.env.RES_PRIVATE_KEY = "test-key";
   dir = mkdtempSync(join(tmpdir(), "rtu-main-test-"));
   curvesPath = join(dir, "curves.json");
   printed = "";
@@ -165,6 +168,8 @@ afterEach(() => {
   jest.restoreAllMocks();
   process.stdin.isTTY = savedTTY.stdin;
   process.stdout.isTTY = savedTTY.stdout;
+  if (savedKey === undefined) delete process.env.RES_PRIVATE_KEY;
+  else process.env.RES_PRIVATE_KEY = savedKey;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -479,6 +484,27 @@ describe("U6: failure tracking and end-of-run summary", () => {
     expect(text).toContain("PROJ-001 — Test Project");
     expect(text).toContain("ACTUALS_ZEROED");
     expect(text).toContain("resume boom");
+  });
+
+  test("Resume with an entry at NEW_RESOURCE_APPLIED removes it without re-running the project; exit 0", async () => {
+    setPersonPresent(true);
+    copyFileSync(FIXTURE, curvesPath);
+    const data = JSON.parse(readFileSync(curvesPath, "utf8"));
+    data.projects[0].Stage = "NEW_RESOURCE_APPLIED";
+    writeFileSync(curvesPath, JSON.stringify(data));
+    // @ts-ignore
+    inquirer.prompt = jest.fn().mockResolvedValue({ choice: "resume" });
+    const logger = makeLogger();
+
+    const outcome = await runMain(logger, makeSettings());
+
+    expect(inquirer.prompt).toHaveBeenCalledTimes(1);
+    // handleProject never ran for the resumed project (ObjectId 1001)
+    for (const call of readResourceAssignments.mock.calls) expect(call[2]).not.toContain("ProjectObjectId = 1001");
+    expect(logger.info).not.toHaveBeenCalledWith({ label: "PROJ-001", message: "Resume: Finished" });
+    expect(JSON.parse(readFileSync(curvesPath, "utf8")).projects).toEqual([]);
+    expect(outcome.failedProjects).toEqual([]);
+    expect(exitCode(outcome)).toBe(0);
   });
 
   test("all projects succeed: exit 0 and the summary says so", async () => {

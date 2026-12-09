@@ -196,3 +196,27 @@ test("dry-run never writes curves.json, including the mapping, even on failure",
   expect(db.data.projects).toEqual([]);
   expect(updateResourceAssignments).not.toHaveBeenCalled();
 });
+
+test("a failed final swap leaves the entry at ACTUALS_ZEROED so a resume re-runs the project", async () => {
+  // the zeroing update succeeds; the final swap to the new resource fails
+  updateResourceAssignments.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("P6 swap failed"));
+  const { db, snapshots } = makeDb();
+
+  await expect(handleProject(settings, db, makeLogger(), {}, 1, currentMap, PROJECT, false)).rejects.toThrow(
+    "P6 swap failed"
+  );
+  expect(updateResourceAssignments).toHaveBeenCalledTimes(2);
+  expect(db.data.projects).toHaveLength(1);
+  expect(db.data.projects[0].Stage).toBe("ACTUALS_ZEROED");
+  expect(snapshots.map((s) => s.projects[0]?.Stage)).not.toContain("NEW_RESOURCE_APPLIED");
+});
+
+test("a successful final swap removes the entry", async () => {
+  const { db, snapshots } = makeDb();
+
+  await handleProject(settings, db, makeLogger(), {}, 1, currentMap, PROJECT, false);
+
+  expect(updateResourceAssignments).toHaveBeenCalledTimes(2);
+  expect(db.data.projects).toEqual([]);
+  expect(snapshots.at(-1).projects).toEqual([]);
+});

@@ -339,14 +339,15 @@ export async function handleProject(
       message: JSON.stringify(raNewResources)
     });
 
-    await writeStage(db, pOId, "NEW_RESOURCE_APPLIED");
-
     //update all resource assignments with their new resources and original actuals
     logger.info({
       label: `${projectId}`,
       message: `updating ${raNewResources.length} Resource Assignments to new Resources and setting Actuals back`
     });
     await updateResourceAssignments(p6Client, raNewResources);
+
+    //written only once the swap has succeeded: if it fails the entry stays at ACTUALS_ZEROED and a resume re-runs it
+    await writeStage(db, pOId, "NEW_RESOURCE_APPLIED");
 
     //remove this project from the db as we have now successfully set the curves back
     db.data!.projects = db.data!.projects.filter((project) => project.ProjectId !== pOId);
