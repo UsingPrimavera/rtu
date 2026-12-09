@@ -150,4 +150,25 @@ describe("runWithExitLayer", () => {
     expect(code).toBe(0);
     expect(process.exitCode).toBe(0);
   });
+
+  test("Ctrl+C at any prompt (inquirer's ExitPromptError) is a stop at a prompt: exit 1, not reported as a crash", async () => {
+    const logger = fakeLogger();
+    const outcome = createRunOutcome(false);
+    const dir = mkdtempSync(join(tmpdir(), "rtu-"));
+
+    const code = await runWithExitLayer(
+      async () => {
+        throw Object.assign(new Error("User force closed the prompt with SIGINT"), { name: "ExitPromptError" });
+      },
+      outcome,
+      logger,
+      join(dir, "curves.json")
+    );
+
+    expect(code).toBe(1);
+    expect(process.exitCode).toBe(1);
+    expect(outcome.stoppedByPrompt).toBe(true);
+    expect(outcome.fatalError).toBeUndefined();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
 });

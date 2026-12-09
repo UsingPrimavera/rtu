@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
 import { createLogger } from "./createLogger.js";
-import { encryptPassword } from "./encryption.js";
+import { runEncryptMode } from "./encryption.js";
 import { main } from "./main.js";
 import { createRunOutcome, runWithExitLayer } from "./runOutcome.js";
 import { getSettings } from "./Settings.js";
@@ -48,7 +48,7 @@ if (logger) {
     async () => {
       if (mode === "encrypt") {
         //write back what the file holds, not the typed copy, so the file keeps its own values and names
-        await encryptPassword(settingsPath, rawSettings);
+        await runEncryptMode(settingsPath, rawSettings, outcome, logger);
       } else {
         await main(logger, settings, outcome.isDryRun, outcome);
       }

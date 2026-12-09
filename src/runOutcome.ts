@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "fs";
+import { isExitPromptError } from "./isInteractive.js";
 import { SagaStage } from "./types/types.js";
 
 /** R11 exit codes: 0 success, 1 stopped before any P6 change, 2 failures but nothing left part-way, 3 P6 partly changed. */
@@ -128,8 +129,14 @@ export async function runWithExitLayer(
   try {
     await run();
   } catch (error) {
-    logger.error({ label: "exit", message: `run ended with an error: ${describeError(error)}` });
-    outcome.fatalError ??= `${error}`;
+    if (isExitPromptError(error)) {
+      // Ctrl+C at a prompt: the person chose to stop, like Abort (R11 exit 1)
+      logger.info({ label: "exit", message: "stopped at a prompt (Ctrl+C) — no changes made" });
+      outcome.stoppedByPrompt = true;
+    } else {
+      logger.error({ label: "exit", message: `run ended with an error: ${describeError(error)}` });
+      outcome.fatalError ??= `${error}`;
+    }
   }
 
   const code = applyExitCode();

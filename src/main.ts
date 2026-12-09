@@ -4,6 +4,7 @@ import { createP6Client } from "./createP6Client.js";
 import { getBaselines } from "./getBaselines.js";
 import { getP6Settings } from "./getP6Settings.js";
 import { handleProject, resumeResourceMap } from "./handleProject.js";
+import { isExitPromptError, isInteractive } from "./isInteractive.js";
 import { openDB } from "./openDB.js";
 import { createRunOutcome, RunOutcome } from "./runOutcome.js";
 import { Settings } from "./Settings.js";
@@ -27,6 +28,16 @@ export async function main(
 ): Promise<RunOutcome> {
   try {
     logger.info({ label: "main", message: "Started" });
+
+    // Blank credentials mean "ask for them", which needs a person at the console (R19).
+    if (settings.credentialsPromptNeeded && !isInteractive()) {
+      const problem =
+        "username or password is blank in the settings file and nobody is present to type them. " +
+        "Fill them in (encrypt the password with encrypt mode) or run RTU from a console.";
+      outcome.startupProblems.push(problem);
+      logger.error({ label: "settings", message: problem });
+      return outcome;
+    }
 
     const db = isDryRun
       ? ({ data: { projects: [] }, write: async () => {} } as any)
@@ -158,9 +169,14 @@ export async function main(
     }
 
     // Phase 1: check for in-progress entries before any P6 calls.
-    const resumeResult = await checkForResume(db);
+    const resumeResult = await checkForResume(db, logger);
     if (resumeResult === "abort") {
       logger.info({ label: "main", message: "Abort chosen — no changes made" });
+      outcome.stoppedByPrompt = true;
+      return outcome;
+    }
+    if (resumeResult === "unattended-stop") {
+      // checkForResume has listed the unfinished projects; nobody was there to choose (R16)
       outcome.stoppedByPrompt = true;
       return outcome;
     }
@@ -328,6 +344,8 @@ export async function main(
     }
     return outcome;
   } catch (error) {
+    // Ctrl+C at a prompt keeps its own name so the exit layer treats it as a stop (exit 1), not a crash
+    if (isExitPromptError(error)) throw error;
     /*istanbul ignore else - hard to test but included in case some other error type appears*/
     if (error instanceof AppError) {
       logger.error({

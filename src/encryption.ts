@@ -1,6 +1,12 @@
 import CryptoJS from "crypto-js";
 import inquirer from "inquirer";
+import { AppError } from "./AppError.js";
+import { isInteractive } from "./isInteractive.js";
+import { RunOutcome } from "./runOutcome.js";
 import { writeSettings } from "./Settings.js";
+
+const encryptNeedsPerson =
+  "Encrypt mode needs a person at the console to type the password, and nobody is present. The settings file was not changed.";
 
 /**
  *
@@ -35,6 +41,9 @@ export function decrypt(key: string, iv: string, encrypted: string): CryptoJS.li
  * @returns settings object with encrypted password
  */
 export async function doEncrypt(settings) {
+  if (!isInteractive()) {
+    throw new AppError("encrypt", encryptNeedsPerson);
+  }
   try {
     let input = await inquirer.prompt([
       {
@@ -63,4 +72,19 @@ export async function doEncrypt(settings) {
 export async function encryptPassword(settingsPath, settings) {
   const newSettings = await doEncrypt(settings);
   writeSettings(settingsPath, newSettings);
+}
+
+/** Encrypt mode (R19): with nobody present it records a startup problem (exit 1) and never prompts. */
+export async function runEncryptMode(
+  settingsPath: string,
+  settings,
+  outcome: RunOutcome,
+  logger: { error: (entry: { label: string; message: string }) => unknown }
+) {
+  if (!isInteractive()) {
+    outcome.startupProblems.push(encryptNeedsPerson);
+    logger.error({ label: "encrypt", message: encryptNeedsPerson });
+    return;
+  }
+  await encryptPassword(settingsPath, settings);
 }
