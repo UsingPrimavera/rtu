@@ -46,6 +46,8 @@ jest.unstable_mockModule("./getP6Settings.js", () => ({ getP6Settings }));
 jest.unstable_mockModule("./createP6Client.js", () => ({ createP6Client }));
 
 const { main } = await import("./main.js");
+// curves.json lives in the per-test folder, as index.ts would pass it
+const runMain = (logger: any, settings: any, isDryRun?: boolean) => main(logger, settings, isDryRun, undefined, curvesPath);
 const { exitCodeFor } = await import("./runOutcome.js");
 
 const FIXTURE = `${process.cwd()}/tests/fixtures/abort-test/curves.json`;
@@ -98,7 +100,6 @@ function setPersonPresent(present: boolean) {
 
 let dir: string;
 let curvesPath: string;
-const savedArgv = process.argv[2];
 let printed: string;
 let dbWrite: ReturnType<typeof jest.spyOn>;
 
@@ -112,7 +113,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   dir = mkdtempSync(join(tmpdir(), "rtu-main-test-"));
   curvesPath = join(dir, "curves.json");
-  process.argv[2] = dir;
   printed = "";
   jest.spyOn(console, "log").mockImplementation((...args: any[]) => {
     printed += `${args.join(" ")}\n`;
@@ -165,7 +165,6 @@ afterEach(() => {
   jest.restoreAllMocks();
   process.stdin.isTTY = savedTTY.stdin;
   process.stdout.isTTY = savedTTY.stdout;
-  process.argv[2] = savedArgv;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -185,7 +184,7 @@ describe("real run", () => {
     readUDFTypeByTitle.mockRejectedValue(new Error("0 UDFTypes returned, expected 1."));
     const logger = makeLogger();
 
-    const outcome = await main(logger, makeSettings());
+    const outcome = await runMain(logger, makeSettings());
 
     expect(outcome.startupProblems).toHaveLength(3);
     expect(exitCodeFor(outcome, 0)).toBe(1);
@@ -203,7 +202,7 @@ describe("real run", () => {
     readUDFTypeByTitle.mockRejectedValue(new Error("0 UDFTypes returned, expected 1."));
     const logger = makeLogger();
 
-    const outcome = await main(logger, makeSettings());
+    const outcome = await runMain(logger, makeSettings());
 
     expect(exitCodeFor(outcome, 1)).toBe(1);
     expect(inquirer.prompt).not.toHaveBeenCalled();
@@ -212,7 +211,7 @@ describe("real run", () => {
   });
 
   test("AE3: two old resources merged onto one new resource pass the checks and are both transformed to it", async () => {
-    const outcome = await main(makeLogger(), makeSettings());
+    const outcome = await runMain(makeLogger(), makeSettings());
 
     expect(outcome.startupProblems).toEqual([]);
     expect(outcome.reachedTransformation).toBe(true);
@@ -229,7 +228,7 @@ describe("real run", () => {
     readProjectCodeAssignments.mockResolvedValue([]);
     const logger = makeLogger();
 
-    const outcome = await main(logger, makeSettings());
+    const outcome = await runMain(logger, makeSettings());
 
     expect(outcome.startupProblems).toEqual([]);
     expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("no projects are marked") }));
@@ -240,7 +239,7 @@ describe("real run", () => {
     setPersonPresent(true);
     const before = useFolder(true);
 
-    const outcome = await main(makeLogger(), makeSettings());
+    const outcome = await runMain(makeLogger(), makeSettings());
 
     expect(inquirer.prompt).toHaveBeenCalledTimes(1);
     expect(outcome.stoppedByPrompt).toBe(true);
@@ -252,7 +251,7 @@ describe("real run", () => {
   test("AE6 (R16): unfinished entries with nobody present stop the run with exit 1, no prompt, no change", async () => {
     const before = useFolder(true);
 
-    const outcome = await main(makeLogger(), makeSettings());
+    const outcome = await runMain(makeLogger(), makeSettings());
 
     expect(inquirer.prompt).not.toHaveBeenCalled();
     expect(outcome.stoppedByPrompt).toBe(true);
@@ -267,14 +266,14 @@ describe("real run", () => {
     // @ts-ignore
     inquirer.prompt = jest.fn().mockRejectedValue(ctrlC);
 
-    await expect(main(makeLogger(), makeSettings())).rejects.toMatchObject({ name: "ExitPromptError" });
+    await expect(runMain(makeLogger(), makeSettings())).rejects.toMatchObject({ name: "ExitPromptError" });
   });
 });
 
 test.each([false, true])(
   "AE10 (R19): blank credentials with nobody present is a startup problem, exit 1, no prompt or P6 call (dry-run %p)",
   async (isDryRun) => {
-    const outcome = await main(makeLogger(), makeSettings({ credentialsPromptNeeded: true }), isDryRun);
+    const outcome = await runMain(makeLogger(), makeSettings({ credentialsPromptNeeded: true }), isDryRun);
 
     expect(inquirer.prompt).not.toHaveBeenCalled();
     expect(getP6Settings).not.toHaveBeenCalled();
@@ -290,14 +289,14 @@ test("Ctrl+C at the credentials prompt rejects with inquirer's ExitPromptError",
   const ctrlC = Object.assign(new Error("User force closed the prompt with SIGINT"), { name: "ExitPromptError" });
   getP6Settings.mockRejectedValue(ctrlC);
 
-  await expect(main(makeLogger(), makeSettings({ credentialsPromptNeeded: true }), true)).rejects.toMatchObject({
+  await expect(runMain(makeLogger(), makeSettings({ credentialsPromptNeeded: true }), true)).rejects.toMatchObject({
     name: "ExitPromptError"
   });
 });
 
 describe("dry-run", () => {
   test("a clean plan exits 0, shows the true/false settings in effect, and has no incomplete banner", async () => {
-    const outcome = await main(makeLogger(), makeSettings(), true);
+    const outcome = await runMain(makeLogger(), makeSettings(), true);
 
     expect(exitCodeFor(outcome, 0)).toBe(0);
     expect(printed).toContain("PROJECT: P-1");
@@ -311,7 +310,7 @@ describe("dry-run", () => {
   test("AE5: a missing Temp Actuals UDF type still prints per-project plans, marked incomplete, exit 1", async () => {
     readUDFTypeByTitle.mockRejectedValue(new Error("0 UDFTypes returned, expected 1."));
 
-    const outcome = await main(makeLogger(), makeSettings(), true);
+    const outcome = await runMain(makeLogger(), makeSettings(), true);
 
     expect(exitCodeFor(outcome, 0)).toBe(1);
     expect(printed).toContain("PROJECT: P-1");
@@ -323,7 +322,7 @@ describe("dry-run", () => {
   test("P6 unreachable: prints configuration and problems only, exit 1", async () => {
     readUDFValues.mockRejectedValue(new Error("readUDFValues: Error: connect ECONNREFUSED 127.0.0.1:1"));
 
-    const outcome = await main(makeLogger(), makeSettings(), true);
+    const outcome = await runMain(makeLogger(), makeSettings(), true);
 
     expect(exitCodeFor(outcome, 0)).toBe(1);
     expect(printed).toContain("Configuration:");
@@ -338,7 +337,7 @@ describe("dry-run", () => {
     setPersonPresent(true);
     const before = useFolder(true);
 
-    const outcome = await main(makeLogger(), makeSettings(), true);
+    const outcome = await runMain(makeLogger(), makeSettings(), true);
 
     expect(exitCodeFor(outcome, 0)).toBe(1);
     expect(printed).toContain("PROJ-001 — Test Project — last stage: ACTUALS_ZEROED");
@@ -350,7 +349,7 @@ describe("dry-run", () => {
   test("a project whose plan fails is recorded so the dry-run exits 2", async () => {
     readResourceAssignments.mockRejectedValue(new Error("readResourceAssignments: boom"));
 
-    const outcome = await main(makeLogger(), makeSettings(), true);
+    const outcome = await runMain(makeLogger(), makeSettings(), true);
 
     expect(outcome.failedProjects).toEqual([expect.objectContaining({ projectId: "P-1", isBaseline: false })]);
     expect(exitCodeFor(outcome, 0)).toBe(2);
@@ -361,7 +360,7 @@ describe("dry-run", () => {
   test("R22: no marked projects is a warning and the dry-run exits 0", async () => {
     readProjectCodeAssignments.mockResolvedValue([]);
 
-    const outcome = await main(makeLogger(), makeSettings(), true);
+    const outcome = await runMain(makeLogger(), makeSettings(), true);
 
     expect(exitCodeFor(outcome, 0)).toBe(0);
     expect(printed).toContain("⚠ no projects are marked");
@@ -397,7 +396,7 @@ describe("U6: failure tracking and end-of-run summary", () => {
     });
     const logger = makeLogger();
 
-    const outcome = await main(logger, makeSettings());
+    const outcome = await runMain(logger, makeSettings());
 
     expect(outcome.failedProjects).toEqual([
       expect.objectContaining({ projectId: "P-3", projectName: "Project 3", isBaseline: false, stage: undefined })
@@ -416,7 +415,7 @@ describe("U6: failure tracking and end-of-run summary", () => {
     createUDFValues.mockRejectedValue(new Error("createUDFValues: P6 refused"));
     const logger = makeLogger();
 
-    const outcome = await main(logger, makeSettings());
+    const outcome = await runMain(logger, makeSettings());
 
     expect(JSON.parse(readFileSync(curvesPath, "utf8")).projects).toEqual([
       expect.objectContaining({ ProjectStringId: "P-1", Stage: "TEMP_UDFS_CREATED" })
@@ -438,7 +437,7 @@ describe("U6: failure tracking and end-of-run summary", () => {
     });
     const logger = makeLogger();
 
-    const outcome = await main(logger, makeSettings());
+    const outcome = await runMain(logger, makeSettings());
 
     expect(outcome.failedProjects).toEqual([
       expect.objectContaining({
@@ -470,7 +469,7 @@ describe("U6: failure tracking and end-of-run summary", () => {
     });
     const logger = makeLogger();
 
-    const outcome = await main(logger, makeSettings());
+    const outcome = await runMain(logger, makeSettings());
 
     expect(outcome.failedProjects).toEqual([
       expect.objectContaining({ projectId: "PROJ-001", projectName: "Test Project", isBaseline: false, stage: "ACTUALS_ZEROED" })
@@ -486,7 +485,7 @@ describe("U6: failure tracking and end-of-run summary", () => {
     readProjectCodeAssignments.mockResolvedValue(projectsOneToFive);
     const logger = makeLogger();
 
-    const outcome = await main(logger, makeSettings());
+    const outcome = await runMain(logger, makeSettings());
 
     expect(outcome.failedProjects).toEqual([]);
     expect(exitCode(outcome)).toBe(0);
@@ -499,7 +498,7 @@ describe("U6: failure tracking and end-of-run summary", () => {
     readUDFTypeByTitle.mockRejectedValue(new Error("0 UDFTypes returned, expected 1."));
     const logger = makeLogger();
 
-    await main(logger, makeSettings());
+    await runMain(logger, makeSettings());
 
     const labels = [...logger.info.mock.calls, ...logger.error.mock.calls].map((c: any) => c[0].label);
     expect(labels).not.toContain("summary");

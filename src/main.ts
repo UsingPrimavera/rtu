@@ -20,7 +20,8 @@ export async function main(
   logger,
   settings,
   isDryRun?: boolean,
-  outcome: RunOutcome = createRunOutcome(!!isDryRun)
+  outcome: RunOutcome = createRunOutcome(!!isDryRun),
+  curvesPath = `${process.cwd()}/curves.json`
 ): Promise<RunOutcome> {
   // kept outside the try so the summary in finally can read what is left in curves.json
   let summaryDb: { data: Data | null } | undefined;
@@ -35,7 +36,6 @@ export async function main(
       newResourceUDFTitle: ${settings.P6.newResourceUDFTitle}
       `
     });
-    const curvesPath = `${process.argv[2] || process.cwd()}/curves.json`;
 
     if (isDryRun) {
       return await dryRun(logger, settings, curvesPath, outcome);

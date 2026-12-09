@@ -171,4 +171,40 @@ describe("runWithExitLayer", () => {
     expect(outcome.fatalError).toBeUndefined();
     expect(logger.error).not.toHaveBeenCalled();
   });
+
+  const proc: any = process;
+  describe.each(["unhandledRejection", "uncaughtException"] as const)("%s handler", (event) => {
+    test("is registered by the exit layer, records a fatal error, logs it and sets a non-zero exit code", async () => {
+      const logger = fakeLogger();
+      const outcome = createRunOutcome(false);
+      const dir = mkdtempSync(join(tmpdir(), "rtu-"));
+      const before = proc.listeners(event);
+      // jest registers its own handlers for these events; keep them out of the way while we emit
+      before.forEach((listener) => proc.removeListener(event, listener as any));
+      let added: Function[] = [];
+      try {
+        await runWithExitLayer(
+          async () => {
+            added = proc.listeners(event);
+            if (event === "unhandledRejection") proc.emit(event, new Error("x"), Promise.resolve());
+            else proc.emit(event, new Error("y"), "uncaughtException");
+          },
+          outcome,
+          logger,
+          join(dir, "curves.json")
+        );
+      } finally {
+        // the exit layer never removes its listeners (known leak), so remove them here
+        proc.listeners(event).forEach((listener) => proc.removeListener(event, listener as any));
+        before.forEach((listener) => proc.on(event, listener as any));
+      }
+
+      expect(added).toHaveLength(1);
+      expect(outcome.fatalError).toBe(event === "unhandledRejection" ? "Error: x" : "Error: y");
+      expect(logger.error).toHaveBeenCalled();
+      expect(JSON.stringify(logger.error.mock.calls)).toContain(event === "unhandledRejection" ? "x" : "y");
+      expect(process.exitCode).toBeGreaterThan(0);
+      expect(proc.listeners(event)).toEqual(before);
+    });
+  });
 });

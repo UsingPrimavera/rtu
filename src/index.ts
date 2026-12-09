@@ -50,7 +50,7 @@ if (logger) {
         //write back what the file holds, not the typed copy, so the file keeps its own values and names
         await runEncryptMode(settingsPath, rawSettings, outcome, logger);
       } else {
-        await main(logger, settings, outcome.isDryRun, outcome);
+        await main(logger, settings, outcome.isDryRun, outcome, curvesPath);
       }
     },
     outcome,
