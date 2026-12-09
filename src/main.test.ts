@@ -1,15 +1,93 @@
 import { jest } from "@jest/globals";
-import { readFileSync } from "fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import inquirer from "inquirer";
-import { AppError } from "./AppError.js";
-import { createLogger } from "./createLogger.js";
-import { compareResourceCount, main } from "./main.js";
-import { exitCodeFor } from "./runOutcome.js";
-import { getSettings } from "./Settings.js";
+import { Low } from "lowdb";
+import { tmpdir } from "os";
+import { join } from "path";
 
-jest.setTimeout(60000);
+// P6 is never contacted: every src/ws/ module main reaches is mocked, plus the settings/client helpers.
+const readUDFValues = jest.fn<(...args: any[]) => Promise<any[]>>();
+const readUDFTypeByTitle = jest.fn<(...args: any[]) => Promise<number>>();
+const readUDFTypes = jest.fn<(...args: any[]) => Promise<any[]>>();
+const readResources = jest.fn<(...args: any[]) => Promise<any[]>>();
+const readProjectCodeAssignments = jest.fn<(...args: any[]) => Promise<any[]>>();
+const readBaselineProjects = jest.fn<(...args: any[]) => Promise<any[]>>();
+const readResourceAssignments = jest.fn<(...args: any[]) => Promise<any[]>>();
+const readResourceAssignmentPeriodActuals = jest.fn<(...args: any[]) => Promise<any[]>>();
+const createUDFValues = jest.fn<(...args: any[]) => Promise<any[]>>();
+const deleteUDFValues = jest.fn<(...args: any[]) => Promise<any[]>>();
+const updateResourceAssignments = jest.fn<(...args: any[]) => Promise<any[]>>();
+const updateResourceAssignmentPeriodActuals = jest.fn<(...args: any[]) => Promise<any[]>>();
+const deleteResourceAssignmentPeriodActuals = jest.fn<(...args: any[]) => Promise<any[]>>();
+const getP6Settings = jest.fn<(...args: any[]) => Promise<any>>();
+const createP6Client = jest.fn<(...args: any[]) => any>();
 
-jest.mock("inquirer");
+jest.unstable_mockModule("./ws/UDFValue/readUDFValues.js", () => ({ readUDFValues }));
+jest.unstable_mockModule("./ws/UDFType/readUDFTypes.js", () => ({ readUDFTypeByTitle, readUDFTypes }));
+jest.unstable_mockModule("./ws/Resource/readResources.js", () => ({ readResources }));
+jest.unstable_mockModule("./ws/Project/ProjectCodeAssignment/readProjectCodeAssignments.js", () => ({
+  readProjectCodeAssignments
+}));
+jest.unstable_mockModule("./ws/BaselineProject/readBaselineProjects.js", () => ({ readBaselineProjects }));
+jest.unstable_mockModule("./ws/ResourceAssignment/readResourceAssignments.js", () => ({ readResourceAssignments }));
+jest.unstable_mockModule("./ws/ResourceAssignmentPeriodActual/readResourceAssignmentPeriodActuals.js", () => ({
+  readResourceAssignmentPeriodActuals
+}));
+jest.unstable_mockModule("./ws/UDFValue/createUDFValues.js", () => ({ createUDFValues }));
+jest.unstable_mockModule("./ws/UDFValue/deleteUDFValues.js", () => ({ deleteUDFValues }));
+jest.unstable_mockModule("./ws/ResourceAssignment/updateResourceAssignments.js", () => ({ updateResourceAssignments }));
+jest.unstable_mockModule("./ws/ResourceAssignmentPeriodActual/updateResourceAssignmentPeriodActuals.js", () => ({
+  updateResourceAssignmentPeriodActuals
+}));
+jest.unstable_mockModule("./ws/ResourceAssignmentPeriodActual/deleteResourceAssignmentPeriodActuals.js", () => ({
+  deleteResourceAssignmentPeriodActuals
+}));
+jest.unstable_mockModule("./getP6Settings.js", () => ({ getP6Settings }));
+jest.unstable_mockModule("./createP6Client.js", () => ({ createP6Client }));
+
+const { main } = await import("./main.js");
+const { exitCodeFor } = await import("./runOutcome.js");
+
+const FIXTURE = `${process.cwd()}/tests/fixtures/abort-test/curves.json`;
+const writeMocks = [
+  createUDFValues,
+  deleteUDFValues,
+  updateResourceAssignments,
+  updateResourceAssignmentPeriodActuals,
+  deleteResourceAssignmentPeriodActuals
+];
+
+const P6_RESOURCES = [
+  { ObjectId: 1, Id: "OLD-ELEC-01" },
+  { ObjectId: 2, Id: "OLD-ELEC-02" },
+  { ObjectId: 10, Id: "NEW-ELEC" }
+];
+
+function makeSettings(overrides: any = {}) {
+  return {
+    P6: {
+      url: "http://p6.example/p6ws",
+      username: "user",
+      password: "encrypted",
+      databaseInstanceId: 1,
+      tempActualsUDFTitle: "Temp Actuals",
+      transformProjectCodeTitle: "Transform",
+      transformProjectCodeValue: "Yes",
+      newResourceUDFTitle: "New Resource",
+      nonce: true,
+      timestamp: false,
+      created: true
+    },
+    Log: { filepath: "logs" },
+    Settings: { loggingLevel: "info", logToConsole: false, updatePeriods: true },
+    credentialsPromptNeeded: false,
+    ...overrides
+  } as any;
+}
+
+function makeLogger() {
+  return { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+}
 
 // Jest runs without a console, so tests that expect the prompt arrange a person being present.
 const savedTTY = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
@@ -17,150 +95,277 @@ function setPersonPresent(present: boolean) {
   process.stdin.isTTY = present as true;
   process.stdout.isTTY = present as true;
 }
-afterEach(() => {
-  process.stdin.isTTY = savedTTY.stdin;
-  process.stdout.isTTY = savedTTY.stdout;
-});
 
-test("index test", async () => {
-  // process.argv[2] = "P:/P/resource-transformation-utility-sourcecode/sourcecode"
-  const settings = getSettings(`${process.cwd()}/settings.yaml`);
-  const logger = createLogger(settings);
-  await expect(main(logger, settings)).resolves.not.toThrow();
-});
+let dir: string;
+let curvesPath: string;
+const savedArgv = process.argv[2];
+let printed: string;
+let dbWrite: ReturnType<typeof jest.spyOn>;
 
-test("no resources assigned with UDF", async () => {
-  const settings = getSettings(`${process.cwd()}/tests/settings-test-res.yaml`);
-  const logger = createLogger(settings);
-  await expect(main(logger, settings)).rejects.toThrow(AppError);
-});
+/** runs in a fresh folder; with `unfinished` it holds a copy of a curves.json left at ACTUALS_ZEROED */
+function useFolder(unfinished: boolean) {
+  if (unfinished) copyFileSync(FIXTURE, curvesPath);
+  return unfinished ? readFileSync(curvesPath) : undefined;
+}
 
-test("different number of original and new resources", async () => {
-  expect(() => compareResourceCount([{}], [])).toThrow(
-    new AppError("main", "0 original resources returned, but 1 new resources returned")
-  );
-  expect(() => compareResourceCount([], [{ ForeignObjectId: 1, UDFTypeObjectId: 1 }])).toThrow(
-    new AppError("main", "1 original resources returned, but 0 new resources returned")
-  );
-});
-
-test("abort (R17): main returns an outcome that exits 1 and makes no P6 calls or curves.json changes", async () => {
-  setPersonPresent(true);
+beforeEach(() => {
+  jest.clearAllMocks();
+  dir = mkdtempSync(join(tmpdir(), "rtu-main-test-"));
+  curvesPath = join(dir, "curves.json");
+  process.argv[2] = dir;
+  printed = "";
+  jest.spyOn(console, "log").mockImplementation((...args: any[]) => {
+    printed += `${args.join(" ")}\n`;
+  });
+  dbWrite = jest.spyOn(Low.prototype, "write");
+  setPersonPresent(false);
   // @ts-ignore
   inquirer.prompt = jest.fn().mockResolvedValue({ choice: "abort" });
 
-  const savedArgv = process.argv[2];
-  process.argv[2] = `${process.cwd()}/tests/fixtures/abort-test`;
-  const curvesPath = `${process.argv[2]}/curves.json`;
-  const curvesBefore = readFileSync(curvesPath, "utf8");
+  getP6Settings.mockImplementation(async (settings) => ({ ...settings.P6, password: "plain" }));
+  createP6Client.mockReturnValue({});
+  readUDFValues.mockImplementation(async (_c, _f, filter: string) =>
+    filter.includes("UDFTypeSubjectArea")
+      ? [
+          { ForeignObjectId: 1, Text: "NEW-ELEC" },
+          { ForeignObjectId: 2, Text: "NEW-ELEC" }
+        ]
+      : [
+          { ForeignObjectId: 100, Double: 5 },
+          { ForeignObjectId: 101, Double: 5 }
+        ]
+  );
+  readUDFTypeByTitle.mockResolvedValue(99);
+  readResources.mockImplementation(async (_c, _f, filter: string) => {
+    const values = [...filter.matchAll(/'([^']*)'/g)].map((m) => m[1]);
+    if (/^\s*ObjectId IN/i.test(filter)) {
+      const ids = (filter.match(/\(([^)]*)\)/)?.[1] ?? "").split(",").map(Number);
+      return P6_RESOURCES.filter((r) => ids.includes(r.ObjectId));
+    }
+    return P6_RESOURCES.filter((r) => values.includes(r.Id));
+  });
+  readProjectCodeAssignments.mockResolvedValue([{ ProjectObjectId: 500, ProjectId: "P-1", ProjectName: "Project 1" }]);
+  readBaselineProjects.mockResolvedValue([]);
+  readResourceAssignments.mockImplementation(async (_c, _f, filter: string) =>
+    filter.includes("ActualUnits = 0")
+      ? [
+          { ObjectId: 100, ResourceObjectId: 1 },
+          { ObjectId: 101, ResourceObjectId: 2 }
+        ]
+      : [
+          { ObjectId: 100, ResourceObjectId: 1, ActualUnits: 5, ActualCurve: "" },
+          { ObjectId: 101, ResourceObjectId: 2, ActualUnits: 5, ActualCurve: "" }
+        ]
+  );
+  readResourceAssignmentPeriodActuals.mockResolvedValue([]);
+  for (const write of writeMocks) write.mockResolvedValue([]);
+});
 
-  const settings = getSettings(`${process.cwd()}/settings.yaml`);
-  const logger = createLogger(settings);
-  try {
-    // P6 is unreachable in tests, so any P6 call would make main reject rather than resolve.
-    const outcome = await main(logger, settings);
+afterEach(() => {
+  jest.restoreAllMocks();
+  process.stdin.isTTY = savedTTY.stdin;
+  process.stdout.isTTY = savedTTY.stdout;
+  process.argv[2] = savedArgv;
+  rmSync(dir, { recursive: true, force: true });
+});
 
+function expectNothingWritten(before?: Buffer) {
+  for (const write of writeMocks) expect(write).not.toHaveBeenCalled();
+  expect(dbWrite).not.toHaveBeenCalled();
+  if (before) expect(readFileSync(curvesPath)).toEqual(before);
+  else expect(existsSync(curvesPath)).toBe(false);
+}
+
+describe("real run", () => {
+  test("AE1: bad mappings and a missing Temp Actuals UDF type are reported together; exit 1, nothing written", async () => {
+    readUDFValues.mockResolvedValue([
+      { ForeignObjectId: 1, Text: "NO-SUCH-1" },
+      { ForeignObjectId: 2, Text: "NO-SUCH-2" }
+    ]);
+    readUDFTypeByTitle.mockRejectedValue(new Error("0 UDFTypes returned, expected 1."));
+    const logger = makeLogger();
+
+    const outcome = await main(logger, makeSettings());
+
+    expect(outcome.startupProblems).toHaveLength(3);
+    expect(exitCodeFor(outcome, 0)).toBe(1);
+    expect(outcome.reachedTransformation).toBe(false);
+    // one report naming every problem
+    const reports = logger.error.mock.calls.map((c: any) => c[0].message as string);
+    expect(reports.filter((m) => m.includes("NO-SUCH-1") && m.includes("NO-SUCH-2") && m.includes("Temp Actuals"))).toHaveLength(1);
+    expect(inquirer.prompt).not.toHaveBeenCalled();
+    expectNothingWritten();
+  });
+
+  test("a startup problem stops the run before the Resume/Abort question, leaving unfinished entries untouched", async () => {
+    setPersonPresent(true);
+    const before = useFolder(true);
+    readUDFTypeByTitle.mockRejectedValue(new Error("0 UDFTypes returned, expected 1."));
+    const logger = makeLogger();
+
+    const outcome = await main(logger, makeSettings());
+
+    expect(exitCodeFor(outcome, 1)).toBe(1);
+    expect(inquirer.prompt).not.toHaveBeenCalled();
+    expect(logger.error.mock.calls.map((c: any) => c[0].message).join("\n")).toContain("unfinished project");
+    expectNothingWritten(before);
+  });
+
+  test("AE3: two old resources merged onto one new resource pass the checks and are both transformed to it", async () => {
+    const outcome = await main(makeLogger(), makeSettings());
+
+    expect(outcome.startupProblems).toEqual([]);
+    expect(outcome.reachedTransformation).toBe(true);
+    const finalUpdate = updateResourceAssignments.mock.calls.at(-1)![1] as any[];
+    expect(finalUpdate.map((ra) => [ra.ObjectId, ra.ResourceObjectId])).toEqual([
+      [100, 10],
+      [101, 10]
+    ]);
+    // the spy used by expectNothingWritten does see curves.json writes
+    expect(dbWrite).toHaveBeenCalled();
+  });
+
+  test("R22: no projects marked for transformation is a warning and the run exits 0", async () => {
+    readProjectCodeAssignments.mockResolvedValue([]);
+    const logger = makeLogger();
+
+    const outcome = await main(logger, makeSettings());
+
+    expect(outcome.startupProblems).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("no projects are marked") }));
+    expect(exitCodeFor(outcome, 0)).toBe(0);
+  });
+
+  test("abort (R17): after the checks pass, Abort exits 1 with no P6 writes or curves.json change", async () => {
+    setPersonPresent(true);
+    const before = useFolder(true);
+
+    const outcome = await main(makeLogger(), makeSettings());
+
+    expect(inquirer.prompt).toHaveBeenCalledTimes(1);
     expect(outcome.stoppedByPrompt).toBe(true);
     expect(outcome.reachedTransformation).toBe(false);
     expect(exitCodeFor(outcome, 1)).toBe(1);
-    expect(readFileSync(curvesPath, "utf8")).toBe(curvesBefore);
-  } finally {
-    process.argv[2] = savedArgv;
-  }
-});
+    expectNothingWritten(before);
+  });
 
-test("dry-run: checkForResume is skipped even when curves.json has in-progress entries", async () => {
-  // @ts-ignore
-  inquirer.prompt = jest.fn().mockResolvedValue({ choice: "abort" });
+  test("AE6 (R16): unfinished entries with nobody present stop the run with exit 1, no prompt, no change", async () => {
+    const before = useFolder(true);
 
-  const savedArgv = process.argv[2];
-  process.argv[2] = `${process.cwd()}/tests/fixtures/abort-test`;
-
-  const settings = getSettings(`${process.cwd()}/settings.yaml`);
-  const logger = createLogger(settings);
-  // P6 reads will fail (no connection); suppress that error
-  await main(logger, settings, true).catch(() => {});
-
-  expect(inquirer.prompt).not.toHaveBeenCalled();
-  process.argv[2] = savedArgv;
-});
-
-test("dry-run: rejects with AppError when P6 is unreachable", async () => {
-  const settings = getSettings(`${process.cwd()}/tests/settings-invalid.yaml`);
-  const logger = createLogger(settings);
-  await expect(main(logger, settings, true)).rejects.toThrow(AppError);
-});
-
-test("AE6 (R16): unfinished entries with nobody present stop the run with exit 1, no prompt, no P6 calls, no curves.json change", async () => {
-  setPersonPresent(false);
-  // @ts-ignore
-  inquirer.prompt = jest.fn().mockResolvedValue({ choice: "resume" });
-
-  const savedArgv = process.argv[2];
-  process.argv[2] = `${process.cwd()}/tests/fixtures/abort-test`;
-  const curvesPath = `${process.argv[2]}/curves.json`;
-  const curvesBefore = readFileSync(curvesPath, "utf8");
-
-  const settings = getSettings(`${process.cwd()}/settings.yaml`);
-  const logger = createLogger(settings);
-  try {
-    // P6 is unreachable in tests, so any P6 call would make main reject rather than resolve.
-    const outcome = await main(logger, settings);
+    const outcome = await main(makeLogger(), makeSettings());
 
     expect(inquirer.prompt).not.toHaveBeenCalled();
     expect(outcome.stoppedByPrompt).toBe(true);
-    expect(outcome.reachedTransformation).toBe(false);
     expect(exitCodeFor(outcome, 1)).toBe(1);
-    expect(readFileSync(curvesPath, "utf8")).toBe(curvesBefore);
-  } finally {
-    process.argv[2] = savedArgv;
-  }
+    expectNothingWritten(before);
+  });
+
+  test("Ctrl+C at the Resume/Abort prompt rejects with inquirer's ExitPromptError, not a wrapped AppError", async () => {
+    setPersonPresent(true);
+    useFolder(true);
+    const ctrlC = Object.assign(new Error("User force closed the prompt with SIGINT"), { name: "ExitPromptError" });
+    // @ts-ignore
+    inquirer.prompt = jest.fn().mockRejectedValue(ctrlC);
+
+    await expect(main(makeLogger(), makeSettings())).rejects.toMatchObject({ name: "ExitPromptError" });
+  });
 });
 
 test.each([false, true])(
-  "AE10 (R19): blank credentials with nobody present is a startup problem, exit 1, no prompt (dry-run %p)",
+  "AE10 (R19): blank credentials with nobody present is a startup problem, exit 1, no prompt or P6 call (dry-run %p)",
   async (isDryRun) => {
-    setPersonPresent(false);
-    // @ts-ignore
-    inquirer.prompt = jest.fn().mockResolvedValue({ username: "user", password: "pass" });
-
-    const settings = { ...getSettings(`${process.cwd()}/tests/settings-invalid.yaml`), credentialsPromptNeeded: true };
-    const logger = createLogger(settings);
-    // P6 is unreachable in tests, so any P6 call would make main reject rather than resolve.
-    const outcome = await main(logger, settings, isDryRun);
+    const outcome = await main(makeLogger(), makeSettings({ credentialsPromptNeeded: true }), isDryRun);
 
     expect(inquirer.prompt).not.toHaveBeenCalled();
+    expect(getP6Settings).not.toHaveBeenCalled();
     expect(outcome.startupProblems).toHaveLength(1);
     expect(outcome.startupProblems[0]).toContain("username");
-    expect(outcome.reachedTransformation).toBe(false);
     expect(exitCodeFor(outcome, 0)).toBe(1);
+    expectNothingWritten();
   }
 );
-
-test("Ctrl+C at the Resume/Abort prompt rejects with inquirer's ExitPromptError, not a wrapped AppError", async () => {
-  setPersonPresent(true);
-  const ctrlC = Object.assign(new Error("User force closed the prompt with SIGINT"), { name: "ExitPromptError" });
-  // @ts-ignore
-  inquirer.prompt = jest.fn().mockRejectedValue(ctrlC);
-
-  const savedArgv = process.argv[2];
-  process.argv[2] = `${process.cwd()}/tests/fixtures/abort-test`;
-  const settings = getSettings(`${process.cwd()}/settings.yaml`);
-  const logger = createLogger(settings);
-  try {
-    await expect(main(logger, settings)).rejects.toMatchObject({ name: "ExitPromptError" });
-  } finally {
-    process.argv[2] = savedArgv;
-  }
-});
 
 test("Ctrl+C at the credentials prompt rejects with inquirer's ExitPromptError", async () => {
   setPersonPresent(true);
   const ctrlC = Object.assign(new Error("User force closed the prompt with SIGINT"), { name: "ExitPromptError" });
-  // @ts-ignore
-  inquirer.prompt = jest.fn().mockRejectedValue(ctrlC);
+  getP6Settings.mockRejectedValue(ctrlC);
 
-  const settings = { ...getSettings(`${process.cwd()}/tests/settings-invalid.yaml`), credentialsPromptNeeded: true };
-  const logger = createLogger(settings);
-  await expect(main(logger, settings, true)).rejects.toMatchObject({ name: "ExitPromptError" });
+  await expect(main(makeLogger(), makeSettings({ credentialsPromptNeeded: true }), true)).rejects.toMatchObject({
+    name: "ExitPromptError"
+  });
+});
+
+describe("dry-run", () => {
+  test("a clean plan exits 0, shows the true/false settings in effect, and has no incomplete banner", async () => {
+    const outcome = await main(makeLogger(), makeSettings(), true);
+
+    expect(exitCodeFor(outcome, 0)).toBe(0);
+    expect(printed).toContain("PROJECT: P-1");
+    expect(printed).toContain("nonce / timestamp / created : true / false / true");
+    expect(printed).toMatch(/updatePeriods\s+: true/);
+    expect(printed).toMatch(/logToConsole\s+: false/);
+    expect(printed).not.toContain("PLAN INCOMPLETE");
+    expectNothingWritten();
+  });
+
+  test("AE5: a missing Temp Actuals UDF type still prints per-project plans, marked incomplete, exit 1", async () => {
+    readUDFTypeByTitle.mockRejectedValue(new Error("0 UDFTypes returned, expected 1."));
+
+    const outcome = await main(makeLogger(), makeSettings(), true);
+
+    expect(exitCodeFor(outcome, 0)).toBe(1);
+    expect(printed).toContain("PROJECT: P-1");
+    expect(printed).toContain("Temp Actuals UDF type 'Temp Actuals' was not found");
+    expect(printed).toContain("PLAN INCOMPLETE");
+    expectNothingWritten();
+  });
+
+  test("P6 unreachable: prints configuration and problems only, exit 1", async () => {
+    readUDFValues.mockRejectedValue(new Error("readUDFValues: Error: connect ECONNREFUSED 127.0.0.1:1"));
+
+    const outcome = await main(makeLogger(), makeSettings(), true);
+
+    expect(exitCodeFor(outcome, 0)).toBe(1);
+    expect(printed).toContain("Configuration:");
+    expect(printed).toContain("can't be reached");
+    expect(printed).not.toContain("PROJECT:");
+    expect(printed).not.toContain("SUMMARY");
+    expect(printed).toContain("PLAN INCOMPLETE");
+    expectNothingWritten();
+  });
+
+  test("AE11 (R20): an unfinished entry is listed, exit 1, no prompt, curves.json unchanged byte-for-byte", async () => {
+    setPersonPresent(true);
+    const before = useFolder(true);
+
+    const outcome = await main(makeLogger(), makeSettings(), true);
+
+    expect(exitCodeFor(outcome, 0)).toBe(1);
+    expect(printed).toContain("PROJ-001 — Test Project — last stage: ACTUALS_ZEROED");
+    expect(printed).toContain("PLAN INCOMPLETE");
+    expect(inquirer.prompt).not.toHaveBeenCalled();
+    expectNothingWritten(before);
+  });
+
+  test("a project whose plan fails is recorded so the dry-run exits 2", async () => {
+    readResourceAssignments.mockRejectedValue(new Error("readResourceAssignments: boom"));
+
+    const outcome = await main(makeLogger(), makeSettings(), true);
+
+    expect(outcome.failedProjects).toEqual([expect.objectContaining({ projectId: "P-1", isBaseline: false })]);
+    expect(exitCodeFor(outcome, 0)).toBe(2);
+    expect(printed).toContain("PLAN INCOMPLETE");
+    expectNothingWritten();
+  });
+
+  test("R22: no marked projects is a warning and the dry-run exits 0", async () => {
+    readProjectCodeAssignments.mockResolvedValue([]);
+
+    const outcome = await main(makeLogger(), makeSettings(), true);
+
+    expect(exitCodeFor(outcome, 0)).toBe(0);
+    expect(printed).toContain("⚠ no projects are marked");
+    expect(printed).not.toContain("PLAN INCOMPLETE");
+    expectNothingWritten();
+  });
 });
