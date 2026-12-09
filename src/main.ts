@@ -4,10 +4,10 @@ import { getBaselines } from "./getBaselines.js";
 import { handleProject, resumeResourceMap } from "./handleProject.js";
 import { isExitPromptError } from "./isInteractive.js";
 import { openDB, readProjectsReadOnly } from "./openDB.js";
-import { createRunOutcome, exitCodeFor, RunOutcome } from "./runOutcome.js";
+import { createRunOutcome, EXIT_CODE_MEANINGS, exitCodeFor, FailedProject, RunOutcome } from "./runOutcome.js";
 import { Settings } from "./Settings.js";
 import { runStartupChecks, StartupReport } from "./startupChecks.js";
-import { DataProject, DryRunProjectReport } from "./types/types.js";
+import { Data, DataProject, DryRunProjectReport } from "./types/types.js";
 
 type PlanGroup = { project: DryRunProjectReport; baselines: DryRunProjectReport[] };
 
@@ -21,6 +21,8 @@ export async function main(
   isDryRun?: boolean,
   outcome: RunOutcome = createRunOutcome(!!isDryRun)
 ): Promise<RunOutcome> {
+  // kept outside the try so the summary in finally can read what is left in curves.json
+  let summaryDb: { data: Data | null } | undefined;
   try {
     logger.info({ label: "main", message: "Started" });
     logger.info({
@@ -39,6 +41,7 @@ export async function main(
     }
 
     const db = await openDB(curvesPath);
+    summaryDb = db;
 
     // Startup checks (R1, R2): everything is checked and reported together before anything changes.
     const report = await runStartupChecks({ settings, logger, unfinished: [...db.data!.projects] });
@@ -101,6 +104,8 @@ export async function main(
           logger.info({ label: `${entry.ProjectStringId}`, message: "Resume: Finished" });
         } catch (error) {
           logger.error({ label: `${entry.ProjectStringId}`, message: `${error}` });
+          // the parent of a resumed baseline isn't kept in curves.json, so it is listed on its own
+          recordFailure(outcome, db, proj, entry.IsBaseline, error);
         }
         resumedObjectIds.add(entry.ProjectId);
       }
@@ -130,12 +135,16 @@ export async function main(
             await handleProject(settings.Settings, db, logger, p6Client, tempActualUDFTypeObjectId, resourceMap, proj, isBaseline);
             logger.info({ label: `${proj.Id}`, message: "Finished" });
           } catch (error) {
-        logger.error({ label: `${proj.Id}`, message: `${error}` });
+            logger.error({ label: `${proj.Id}`, message: `${error}` });
+            const parent = isBaseline ? { projectId: project.ProjectId, projectName: project.ProjectName } : undefined;
+            recordFailure(outcome, db, proj, isBaseline, error, parent);
           }
         }
       } catch (error) {
         /*istanbul ignore next - tested outside of jest test*/
         logger.error({ label: `${project.ProjectId}`, message: `${error}` });
+        const proj = { ObjectId: project.ProjectObjectId, Id: project.ProjectId, Name: project.ProjectName };
+        recordFailure(outcome, db, proj, false, error);
       }
     }
     return outcome;
@@ -154,13 +163,87 @@ export async function main(
         message: `${JSON.stringify(error)}`
       });
     }
+    // the exit layer records this too (??=), but the summary below needs it now
+    outcome.fatalError ??= `${error}`;
     throw new AppError("main", `${error}`);
   } finally {
     logger.info({
       label: "main",
       message: `finished`
     });
+    // R12: a real run that reached transformation ends with a summary, also when an error ended it
+    if (!outcome.isDryRun && outcome.reachedTransformation && summaryDb) logRunSummary(logger, outcome, summaryDb);
   }
+}
+
+/** Records a failed project or baseline with the last curves.json stage it reached (undefined once its entry is removed). */
+function recordFailure(
+  outcome: RunOutcome,
+  db: { data: Data | null },
+  proj: { ObjectId: number; Id?: string; Name?: string },
+  isBaseline: boolean,
+  error: unknown,
+  baselineOf?: { projectId?: string; projectName?: string }
+): void {
+  const entry = db.data?.projects.find((p) => p.ProjectId == proj.ObjectId);
+  outcome.failedProjects.push({
+    projectId: proj.Id ?? `${proj.ObjectId}`,
+    projectName: proj.Name ?? "",
+    isBaseline,
+    ...(baselineOf ? { baselineOf: { projectId: baselineOf.projectId ?? "", projectName: baselineOf.projectName ?? "" } } : {}),
+    stage: entry?.Stage,
+    error: `${error}`
+  });
+}
+
+/**
+ * Logs the end-of-run summary (R12): each failed project with its failed baselines nested under it, the stage each
+ * reached, and what the exit code means. The code comes from exitCodeFor, the same rule the exit layer applies.
+ */
+function logRunSummary(logger, outcome: RunOutcome, db: { data: Data | null }): void {
+  const unfinished = db.data?.projects.length ?? 0;
+  const code = exitCodeFor(outcome, unfinished);
+  const describe = (f: FailedProject) =>
+    `${f.projectId} — ${f.projectName}${f.isBaseline ? " (baseline)" : ""} — last stage: ` +
+    `${f.stage ?? "none (no P6 change made)"} — ${f.error}`;
+
+  // group baselines under their parent project; projects and parent-less baselines are top-level
+  const groups = new Map<string, { head: string; baselines: FailedProject[] }>();
+  const keyOf = (id: string) => `project:${id}`;
+  for (const f of outcome.failedProjects) {
+    if (f.isBaseline && f.baselineOf) {
+      const key = keyOf(f.baselineOf.projectId);
+      const group = groups.get(key) ?? {
+        head: `${f.baselineOf.projectId} — ${f.baselineOf.projectName} — project succeeded`,
+        baselines: []
+      };
+      group.baselines.push(f);
+      groups.set(key, group);
+    } else {
+      const key = f.isBaseline ? `baseline:${f.projectId}` : keyOf(f.projectId);
+      const group = groups.get(key) ?? { head: "", baselines: [] };
+      group.head = describe(f);
+      groups.set(key, group);
+    }
+  }
+
+  const lines = ["Run summary:"];
+  if (groups.size === 0) {
+    lines.push("  No project or baseline failed.");
+  } else {
+    lines.push(`  ${outcome.failedProjects.length} project(s)/baseline(s) failed:`);
+    for (const group of groups.values()) {
+      lines.push(`    ${group.head}`);
+      for (const baseline of group.baselines) lines.push(`      ${describe(baseline)}`);
+    }
+  }
+  if (outcome.fatalError !== undefined) lines.push(`  The run was ended by an error: ${outcome.fatalError}`);
+  if (unfinished > 0) lines.push(`  curves.json still lists ${unfinished} unfinished project(s).`);
+  lines.push(`  exit code ${code}: ${EXIT_CODE_MEANINGS[code]}`);
+
+  const entry = { label: "summary", message: lines.join("\n") };
+  if (code === 0) logger.info(entry);
+  else logger.error(entry);
 }
 
 /**

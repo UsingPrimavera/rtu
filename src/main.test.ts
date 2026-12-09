@@ -369,3 +369,139 @@ describe("dry-run", () => {
     expectNothingWritten();
   });
 });
+
+describe("U6: failure tracking and end-of-run summary", () => {
+  /** the exit code the exit layer would set: exitCodeFor with the entries left in curves.json */
+  function exitCode(outcome: any) {
+    const left = existsSync(curvesPath) ? JSON.parse(readFileSync(curvesPath, "utf8")).projects.length : 0;
+    return exitCodeFor(outcome, left);
+  }
+  function summary(logger: ReturnType<typeof makeLogger>) {
+    const calls = [...logger.info.mock.calls, ...logger.error.mock.calls].map((c: any) => c[0]);
+    const found = calls.filter((entry) => entry.label === "summary");
+    expect(found).toHaveLength(1);
+    return found[0].message as string;
+  }
+  const projectsOneToFive = [1, 2, 3, 4, 5].map((n) => ({
+    ProjectObjectId: 500 + n,
+    ProjectId: `P-${n}`,
+    ProjectName: `Project ${n}`
+  }));
+
+  test("AE4: five projects, one fails reading its assignments before CURVES_SAVED: four transformed, summary names it, exit 2", async () => {
+    readProjectCodeAssignments.mockResolvedValue(projectsOneToFive);
+    const defaultRead = readResourceAssignments.getMockImplementation()!;
+    readResourceAssignments.mockImplementation(async (c, f, filter: string) => {
+      if (filter.includes("ProjectObjectId = 503")) throw new Error("readResourceAssignments: boom");
+      return defaultRead(c, f, filter);
+    });
+    const logger = makeLogger();
+
+    const outcome = await main(logger, makeSettings());
+
+    expect(outcome.failedProjects).toEqual([
+      expect.objectContaining({ projectId: "P-3", projectName: "Project 3", isBaseline: false, stage: undefined })
+    ]);
+    expect(logger.info).toHaveBeenCalledWith({ label: "P-1", message: "Finished" });
+    expect(logger.info.mock.calls.filter((c: any) => c[0].message === "Finished")).toHaveLength(4);
+    expect(exitCode(outcome)).toBe(2);
+    const text = summary(logger);
+    expect(text).toContain("P-3 — Project 3");
+    expect(text).toContain("boom");
+    expect(text).not.toContain("P-1 —");
+    expect(text).toContain("exit code 2");
+  });
+
+  test("AE8: a project failing after TEMP_UDFS_CREATED keeps its curves.json entry; summary shows the stage; exit 3", async () => {
+    createUDFValues.mockRejectedValue(new Error("createUDFValues: P6 refused"));
+    const logger = makeLogger();
+
+    const outcome = await main(logger, makeSettings());
+
+    expect(JSON.parse(readFileSync(curvesPath, "utf8")).projects).toEqual([
+      expect.objectContaining({ ProjectStringId: "P-1", Stage: "TEMP_UDFS_CREATED" })
+    ]);
+    expect(outcome.failedProjects).toEqual([expect.objectContaining({ projectId: "P-1", stage: "TEMP_UDFS_CREATED" })]);
+    expect(exitCode(outcome)).toBe(3);
+    const text = summary(logger);
+    expect(text).toContain("P-1 — Project 1");
+    expect(text).toContain("TEMP_UDFS_CREATED");
+    expect(text).toContain("exit code 3");
+  });
+
+  test("a failed baseline shows nested under its successful parent project; exit 2", async () => {
+    readBaselineProjects.mockResolvedValue([{ ObjectId: 600, Id: "P-1-BL", Name: "Baseline 1" }]);
+    const defaultRead = readResourceAssignments.getMockImplementation()!;
+    readResourceAssignments.mockImplementation(async (c, f, filter: string) => {
+      if (filter.includes("ProjectObjectId = 600")) throw new Error("readResourceAssignments: baseline boom");
+      return defaultRead(c, f, filter);
+    });
+    const logger = makeLogger();
+
+    const outcome = await main(logger, makeSettings());
+
+    expect(outcome.failedProjects).toEqual([
+      expect.objectContaining({
+        projectId: "P-1-BL",
+        isBaseline: true,
+        baselineOf: { projectId: "P-1", projectName: "Project 1" }
+      })
+    ]);
+    expect(exitCode(outcome)).toBe(2);
+    const lines = summary(logger).split("\n");
+    const parent = lines.findIndex((l) => l.includes("P-1 — Project 1"));
+    const baseline = lines.findIndex((l) => l.includes("P-1-BL — Baseline 1"));
+    expect(parent).toBeGreaterThanOrEqual(0);
+    expect(lines[parent]).toContain("succeeded");
+    expect(baseline).toBe(parent + 1);
+    // nested: indented further than its parent
+    expect(lines[baseline].search(/\S/)).toBeGreaterThan(lines[parent].search(/\S/));
+  });
+
+  test("a failure in the resume loop is recorded like any other (entry left at ACTUALS_ZEROED: exit 3)", async () => {
+    setPersonPresent(true);
+    useFolder(true);
+    // @ts-ignore
+    inquirer.prompt = jest.fn().mockResolvedValue({ choice: "resume" });
+    const defaultRead = readResourceAssignments.getMockImplementation()!;
+    readResourceAssignments.mockImplementation(async (c, f, filter: string) => {
+      if (filter.includes("ProjectObjectId = 1001")) throw new Error("readResourceAssignments: resume boom");
+      return defaultRead(c, f, filter);
+    });
+    const logger = makeLogger();
+
+    const outcome = await main(logger, makeSettings());
+
+    expect(outcome.failedProjects).toEqual([
+      expect.objectContaining({ projectId: "PROJ-001", projectName: "Test Project", isBaseline: false, stage: "ACTUALS_ZEROED" })
+    ]);
+    expect(exitCode(outcome)).toBe(3);
+    const text = summary(logger);
+    expect(text).toContain("PROJ-001 — Test Project");
+    expect(text).toContain("ACTUALS_ZEROED");
+    expect(text).toContain("resume boom");
+  });
+
+  test("all projects succeed: exit 0 and the summary says so", async () => {
+    readProjectCodeAssignments.mockResolvedValue(projectsOneToFive);
+    const logger = makeLogger();
+
+    const outcome = await main(logger, makeSettings());
+
+    expect(outcome.failedProjects).toEqual([]);
+    expect(exitCode(outcome)).toBe(0);
+    const text = summary(logger);
+    expect(text).toContain("every project processed");
+    expect(text).toContain("exit code 0");
+  });
+
+  test("a stop before transformation logs no run summary", async () => {
+    readUDFTypeByTitle.mockRejectedValue(new Error("0 UDFTypes returned, expected 1."));
+    const logger = makeLogger();
+
+    await main(logger, makeSettings());
+
+    const labels = [...logger.info.mock.calls, ...logger.error.mock.calls].map((c: any) => c[0].label);
+    expect(labels).not.toContain("summary");
+  });
+});

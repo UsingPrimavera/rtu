@@ -5,10 +5,20 @@ import { SagaStage } from "./types/types.js";
 /** R11 exit codes: 0 success, 1 stopped before any P6 change, 2 failures but nothing left part-way, 3 P6 partly changed. */
 export type ExitCode = 0 | 1 | 2 | 3;
 
+/** What each exit code means (R11), for messages; the code itself is decided only by exitCodeFor. */
+export const EXIT_CODE_MEANINGS: Record<ExitCode, string> = {
+  0: "success: every project processed",
+  1: "stopped before any P6 change",
+  2: "finished, but one or more projects or baselines failed before any P6 change was made to them",
+  3: "at least one project is left part-way transformed: P6 is partly changed, so run again to resume"
+};
+
 export type FailedProject = {
   projectId: string;
   projectName: string;
   isBaseline: boolean;
+  /** for a baseline, the project it belongs to (unknown for a baseline resumed from curves.json) */
+  baselineOf?: { projectId: string; projectName: string };
   /** last curves.json stage the project reached, if any */
   stage?: SagaStage;
   error: string;
