@@ -19,8 +19,10 @@ const settingsNoConsole = {
   },
   Settings: {
     loggingLevel: "info" as const,
-    logToConsole: "false"
-  }
+    logToConsole: false,
+    updatePeriods: false
+  },
+  credentialsPromptNeeded: false
 };
 
 test("logger test ", () => {
@@ -31,7 +33,7 @@ const settingsConsole = {
   ...settingsNoConsole,
   Settings: {
     ...settingsNoConsole.Settings,
-    logToConsole: "true"
+    logToConsole: true
   }
 };
 

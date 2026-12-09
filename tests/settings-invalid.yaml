@@ -1,5 +1,5 @@
 P6:
-  url: ws url
+  url: http://localhost:1/p6ws
   username: invalid #invalid username to throw an error during call tests
   password: 6e99dfe95a03600cc5aabd6d0bc352a14457yMstcRgFbVDFq6J4vw==
   databaseInstanceId: 1

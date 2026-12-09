@@ -5,11 +5,22 @@ import { AppError } from "./AppError.js";
 const {parse, stringify} = yaml
 
 
+export const LOGGING_LEVELS = ["error", "info", "debug"] as const;
+export type LoggingLevel = (typeof LOGGING_LEVELS)[number];
+
+/**
+ * The settings file as parsed: failsafe YAML, so every value is a string and blanks are "".
+ * Unchecked, so pass it to validateSettings before use. Left as `any` so callers that still pass
+ * parsed settings straight through (some tests) keep compiling.
+ */
+export type RawSettings = any;
+
+/** Settings after validateSettings has checked them and converted them to real types. */
 export interface Settings {
   P6: {
-    url: string; //P6 web services url. Runs separately to the P6 deployment
-    username: string; //P6 username
-    password: string; //P6 password
+    url: string; //P6 web services url, checked to be an http(s) address. Runs separately to the P6 deployment
+    username: string; //P6 username, "" when left blank
+    password: string; //P6 password (encrypted in the file), "" when left blank
     databaseInstanceId: number; //P6 databaseInstanceId from adminpv
     tempActualsUDFTitle: string;
     transformProjectCodeTitle: string;
@@ -20,21 +31,23 @@ export interface Settings {
     created: boolean;
   };
   Log: {
-    filepath: string;
+    filepath: string; //checked to exist, or be creatable, and be writable
   };
   Settings: {
-    loggingLevel: "error" | "info" | "debug";
-    logToConsole: string;
-    updatePeriods?: string;
+    loggingLevel: LoggingLevel;
+    logToConsole: boolean; //false when left out
+    updatePeriods: boolean; //false when left out
   };
+  /** username or password left blank, so they must be asked for at startup */
+  credentialsPromptNeeded: boolean;
 }
 
 /**
  *
  * @param path file directory of the settings.yaml file
- * @returns a JSON object version of the file
+ * @returns the file as parsed, not yet validated. Pass it to validateSettings before use.
  */
-export function getSettings(path: string): Settings {
+export function getSettings(path: string): RawSettings {
   try {
     let settings = parse(readFileSync(path, "utf-8"), {schema: "failsafe"});
     
@@ -49,7 +62,7 @@ export function getSettings(path: string): Settings {
  * @param path file directory of the settings.yaml file
  * @returns a JSON object version of the file
  */
-export function writeSettings(path: string, data: Settings): void {
+export function writeSettings(path: string, data: RawSettings): void {
   try {
     writeFileSync(`${path}`, stringify(data));
   } catch (error) {

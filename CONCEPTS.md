@@ -14,7 +14,7 @@ A transformation is destructive and runs in stages: actuals are captured, cleare
 A mode that performs the reads needed to plan a transformation and prints a plan of what would change, without writing anything to P6 or to the local recovery store.
 *Avoid:* plan mode, preview
 
-A dry-run is only trustworthy if every write path is blocked, including writes that only happen when an optional setting is turned on. Its plan is marked incomplete when validation warnings or per-project errors occurred.
+A dry-run is only trustworthy if every write path is blocked, including writes that only happen when an optional setting is turned on. It runs the same startup checks as a real run, and its exit code reflects whether a real run would proceed: 1 when the startup checks, or unfinished projects in the local recovery store, would stop a real run; 2 when any project's plan has an error; 0 otherwise. Its plan is marked incomplete whenever that exit code is not 0.
 
 ### Period Actual
 The actual units recorded against a resource assignment for one financial period.

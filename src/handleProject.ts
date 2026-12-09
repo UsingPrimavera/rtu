@@ -2,7 +2,7 @@ import { AppError } from './AppError.js';
 import { Low } from "lowdb";
 import { none } from "ramda";
 import { Settings } from "./Settings";
-import { Data, DataProject, DryRunProjectReport, SagaStage } from "./types/types.js";
+import { Data, DataProject, DryRunProjectReport, ResourceMapEntry, SagaStage } from "./types/types.js";
 import { readResourceAssignments } from "./ws/ResourceAssignment/readResourceAssignments.js";
 import { ResourceAssignment } from "./ws/ResourceAssignment/types";
 import { updateResourceAssignments } from "./ws/ResourceAssignment/updateResourceAssignments.js";
@@ -12,6 +12,27 @@ import { updateResourceAssignmentPeriodActuals } from "./ws/ResourceAssignmentPe
 import { createUDFValues } from "./ws/UDFValue/createUDFValues.js";
 import { readUDFValues } from "./ws/UDFValue/readUDFValues.js";
 import { UDFValue } from "./ws/UDFValue/types.js";
+
+type ResourceMap = ResourceMapEntry[];
+
+/**
+ * Removes a project's curves.json entry if it is still at CURVES_SAVED. If that fails the error is only
+ * logged, so the caller's original error is kept and the entry stays for a resume to sort out.
+ */
+async function removeUnstartedEntry(db: Low<Data>, pOId: number, projectId: string, logger): Promise<void> {
+  const entry = db.data!.projects.find((p) => p.ProjectId == pOId);
+  if (entry?.Stage !== "CURVES_SAVED") return;
+  try {
+    db.data!.projects = db.data!.projects.filter((p) => p.ProjectId !== pOId);
+    await db.write();
+    logger.info({
+      label: `${projectId}`,
+      message: "failed before any P6 change - removed from curves.json"
+    });
+  } catch (cleanupError) {
+    logger.error({ label: `${projectId}`, message: `could not remove curves.json entry: ${cleanupError}` });
+  }
+}
 
 async function writeStage(db: Low<Data>, pOId: number, stage: SagaStage): Promise<void> {
   const entry = db.data!.projects.find((p) => p.ProjectId == pOId);
@@ -28,12 +49,14 @@ export async function handleProject(
   logger,
   p6Client,
   tempActualUDFTypeObjectId: number,
-  resourceMap: { ObjectId: number; newObjectId: number | undefined }[],
+  resourceMap: ResourceMap,
   proj,
   isBaseline: boolean,
   isDryRun?: boolean
 ): Promise<DryRunProjectReport | void> {
   const pOId = proj.ObjectId;
+  //set once this run starts any P6 write for the project, so a failure afterwards keeps its curves.json entry
+  let p6WriteStarted = false;
   const projectId = proj.Id;
   logger.info({
     label: `handleProject`,
@@ -78,6 +101,11 @@ export async function handleProject(
         const raWithCurve = raWithActuals
           .filter((ra) => ra.ActualCurve !== "")
           .map((ra) => ({ ObjectId: ra.ObjectId, ActualCurve: ra.ActualCurve }));
+        //save the old-to-new pairs for the resources this project uses, so a resume swaps to the same resources
+        const usedResources = new Set(resourceAssignments.map((ra) => ra.ResourceObjectId));
+        const savedMap = resourceMap
+          .filter((r) => usedResources.has(r.ObjectId))
+          .map((r) => ({ ObjectId: r.ObjectId, newObjectId: r.newObjectId }));
         //push to db data object with saga fields
         db.data!.projects.push({
           ProjectId: pOId,
@@ -86,7 +114,8 @@ export async function handleProject(
           IsBaseline: isBaseline,
           Stage: "CURVES_SAVED",
           StageTimestamp: new Date().toISOString(),
-          ResourceAssignments: raWithCurve
+          ResourceAssignments: raWithCurve,
+          ResourceMap: savedMap
         });
         //write curves to file
         await db.write();
@@ -122,13 +151,14 @@ export async function handleProject(
         FinancialPeriodObjectId: p.FinancialPeriodObjectId
       }));
 
-      if (settings.updatePeriods == "true" && !isDryRun) {
+      if (settings.updatePeriods && !isDryRun) {
 
         //update all returned period actuals as there can be a problem deleting them if this isn't done
         logger.info({
           label: `${projectId} - updateRAPeriodActuals`,
           message: `updating Resource Assignment Period Actuals`
         });
+        p6WriteStarted = true;
         const updateRAPeriodActuals = await updateResourceAssignmentPeriodActuals(
           p6Client,
           raPeriodActualsToDelete
@@ -309,8 +339,6 @@ export async function handleProject(
       message: JSON.stringify(raNewResources)
     });
 
-    await writeStage(db, pOId, "NEW_RESOURCE_APPLIED");
-
     //update all resource assignments with their new resources and original actuals
     logger.info({
       label: `${projectId}`,
@@ -318,11 +346,30 @@ export async function handleProject(
     });
     await updateResourceAssignments(p6Client, raNewResources);
 
+    //written only once the swap has succeeded: if it fails the entry stays at ACTUALS_ZEROED and a resume re-runs it
+    await writeStage(db, pOId, "NEW_RESOURCE_APPLIED");
+
     //remove this project from the db as we have now successfully set the curves back
     db.data!.projects = db.data!.projects.filter((project) => project.ProjectId !== pOId);
     await db.write();
   } catch (error) {
-
+    //a project that failed before any P6 write is not an unfinished project, so drop its entry
+    if (!isDryRun && !p6WriteStarted) await removeUnstartedEntry(db, pOId, projectId, logger);
     throw error;
   }
+}
+
+/**
+ * The mapping a resumed project should use: the one saved in its curves.json entry.
+ * Entries written by older versions have none, so they fall back to the current mapping with a warning.
+ */
+export function resumeResourceMap(entry: DataProject, currentMap: ResourceMap, logger): ResourceMap {
+  if (entry.ResourceMap && entry.ResourceMap.length > 0) {
+    return entry.ResourceMap;
+  }
+  logger.warn({
+    label: `${entry.ProjectStringId}`,
+    message: "Resume: no saved resource mapping in curves.json - using the current mapping"
+  });
+  return currentMap;
 }

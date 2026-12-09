@@ -8,20 +8,21 @@ export function createLogger(settings: Settings) {
     ({ level, message, label, timestamp }) => `[${level}] ${timestamp} - ${label} - ${message}`
   );
   //create console transport if set in the settings file
-  const consoleTransport = settings.Settings.logToConsole == "true"
+  const consoleTransport = settings.Settings.logToConsole
     ? [
         new winston.transports.Console({
           level: settings?.Settings?.loggingLevel,
           format: winston.format.combine(
             winston.format.timestamp({ format: "YYYY-MM-DD HH:mm:ss.SSS" }),
             logFormat
-          ),
-          handleExceptions: true
+          )
         })
       ]
     : [];
   //create winston logger to send log messages to. This is imported into other modules.
+  //uncaught errors are handled by the exit layer in index.ts, so winston must never end the process itself
   return winston.createLogger({
+    exitOnError: false,
     transports: [
       new winston.transports.File({
         level: settings?.Settings?.loggingLevel,
@@ -29,8 +30,7 @@ export function createLogger(settings: Settings) {
           winston.format.timestamp({ format: "YYYY-MM-DD HH:mm:ss.SSS" }),
           logFormat
         ),
-        filename: `${settings.Log.filepath + "/" + format(new Date(), "isoDate")}.log`,
-        handleExceptions: true
+        filename: `${settings.Log.filepath + "/" + format(new Date(), "isoDate")}.log`
       }),
       ...consoleTransport
     ]
