@@ -15,4 +15,8 @@ const settings = getSettings(settingsPath);
 
 const logger = createLogger(settings);
 
-encryptFlag == "encrypt" ? encryptPassword(settingsPath, settings) : main(logger, settings);
+if (encryptFlag === "encrypt") {
+  encryptPassword(settingsPath, settings);
+} else {
+  main(logger, settings, encryptFlag === "dry-run");
+}

@@ -13,3 +13,12 @@ test("error test", async () => {
   const p6Client = createP6Client(p6Settings);
   await expect(handleProject(settings.Settings, db, logger, p6Client, 1, [], {}, false)).rejects.toThrow();
 });
+
+test("dry-run error test", async () => {
+  const settings = getSettings(`${process.cwd()}/tests/settings-invalid.yaml`);
+  const p6Settings = await getP6Settings(settings);
+  const db = await openDB(`${process.cwd()}/curves.json`);
+  const logger = createLogger(settings);
+  const p6Client = createP6Client(p6Settings);
+  await expect(handleProject(settings.Settings, db, logger, p6Client, 1, [], {}, false, true)).rejects.toThrow();
+});

@@ -39,7 +39,7 @@ mode: repo-grounded
 
 **Complexity:** Medium — extends existing data model; no new dependencies
 
-**Status:** Explored
+**Status:** Implemented (2026-04-25 — saga log + startup resume/abort prompt shipped on `main`)
 
 ---
 
@@ -57,7 +57,7 @@ mode: repo-grounded
 
 **Complexity:** Low-Medium — flag threading through handleProject.ts; reads already separated from writes
 
-**Status:** Unexplored
+**Status:** Explored
 
 ---
 

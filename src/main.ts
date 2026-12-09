@@ -5,6 +5,8 @@ import { getBaselines } from "./getBaselines.js";
 import { getP6Settings } from "./getP6Settings.js";
 import { handleProject } from "./handleProject.js";
 import { openDB } from "./openDB.js";
+import { Settings } from "./Settings.js";
+import { DryRunProjectReport } from "./types/types.js";
 import { readProjectCodeAssignments } from "./ws/Project/ProjectCodeAssignment/readProjectCodeAssignments.js";
 import { readResources } from "./ws/Resource/readResources.js";
 import { Resource } from "./ws/Resource/types.js";
@@ -12,11 +14,138 @@ import { readUDFTypeByTitle } from "./ws/UDFType/readUDFTypes.js";
 import { readUDFValues } from "./ws/UDFValue/readUDFValues.js";
 import { UDFValue } from "./ws/UDFValue/types.js";
 
-export async function main(logger, settings) {
+export async function main(logger, settings, isDryRun?: boolean) {
   try {
     logger.info({ label: "main", message: "Started" });
 
-    const db = await openDB(`${process.argv[2] || process.cwd()}/curves.json`);
+    const db = isDryRun
+      ? ({ data: { projects: [] }, write: async () => {} } as any)
+      : await openDB(`${process.argv[2] || process.cwd()}/curves.json`);
+
+    if (isDryRun) {
+      const validationLines: string[] = [];
+      const groups: { project: DryRunProjectReport; baselines: DryRunProjectReport[] }[] = [];
+
+      const p6Settings = await getP6Settings(settings);
+      const p6Client = createP6Client(p6Settings);
+
+      logger.info({ label: "main", message: "dry-run: reading Original Resources UDFValues" });
+      const originalResources = await readUDFValues(
+        p6Client,
+        ["ForeignObjectId", "Text"],
+        `UDFTypeSubjectArea = 'Resource'
+               AND UDFTypeTitle = '${p6Settings.newResourceUDFTitle}'`
+      );
+
+      // Validate Temp Actuals UDF type (R3)
+      let tempActualUDFTypeObjectId = 0;
+      try {
+        tempActualUDFTypeObjectId = await readUDFTypeByTitle(p6Client, p6Settings.tempActualsUDFTitle);
+        validationLines.push(`✓ Temp Actuals UDF Type found (ObjectId: ${tempActualUDFTypeObjectId})`);
+      } catch {
+        validationLines.push(`⚠ Temp Actuals UDF Type '${p6Settings.tempActualsUDFTitle}' not found in P6`);
+      }
+
+      // Guard: no resources found — advisory warning instead of throw (R4)
+      if (originalResources.length === 0) {
+        validationLines.push('⚠ No resources found matching the New Resource UDF — no projects can be processed');
+      }
+
+      // Resolve resource ObjectIds (skip if no originalResources to avoid IN () filter)
+      let newResources: Resource[] = [];
+      if (originalResources.length > 0) {
+        newResources = await readResources(
+          p6Client,
+          ["Id", "ObjectId"],
+          `Id IN (${originalResources.map((val) => `'${val.Text}'`).join(",")})`
+        );
+        const resolvedCount = newResources.length;
+        const totalCount = originalResources.length;
+        validationLines.push(`✓ ${resolvedCount} of ${totalCount} resources resolved to P6 ObjectIds`);
+        const unresolvedResources = originalResources.filter(
+          (r) => !newResources.find((nr: Resource) => nr.Id === r.Text)
+        );
+        for (const r of unresolvedResources) {
+          validationLines.push(`⚠ Resource '${r.Text}' has no matching P6 Resource — will be skipped`);
+        }
+      }
+
+      const projectCodeAssignments = await readProjectCodeAssignments(
+        p6Client,
+        ["ProjectObjectId", "ProjectId", "ProjectName"],
+        `ProjectCodeTypeName = '${p6Settings.transformProjectCodeTitle}'
+        AND ProjectCodeValue = '${p6Settings.transformProjectCodeValue}'
+        AND IsBaseline = 'N'`
+      );
+
+      const resourceMap = originalResources
+        .map((udfValue) => ({
+          ObjectId: udfValue.ForeignObjectId,
+          newObjectId: newResources.find((r: Resource) => udfValue.Text === r.Id)?.ObjectId
+        }))
+        .filter((resource) => resource.newObjectId !== undefined);
+
+      if (resourceMap.length === 0) {
+        validationLines.push('⚠ No resources could be resolved — no projects will be processed');
+      } else {
+        for (const project of projectCodeAssignments) {
+          try {
+            const baselineProjects = await getBaselines(logger, p6Client, project);
+            const baselineReports: DryRunProjectReport[] = [];
+            for (const baseline of baselineProjects) {
+              const baselineObj = { ObjectId: baseline.ObjectId, Id: baseline.Id ?? '', Name: baseline.Name ?? '' };
+              try {
+                const report = await handleProject(
+                  settings.Settings, db, logger, p6Client,
+                  tempActualUDFTypeObjectId, resourceMap, baselineObj, true, true
+                );
+                if (report) baselineReports.push(report);
+              } catch (error) {
+                logger.error({ label: `${baselineObj.Id}`, message: `${error}` });
+                baselineReports.push({
+                  projectObjectId: baselineObj.ObjectId,
+                  projectId: baselineObj.Id,
+                  projectName: baselineObj.Name,
+                  isBaseline: true,
+                  assignmentCount: 0,
+                  periodActualsCount: 0,
+                  warnings: [],
+                  error: `${error}`
+                });
+              }
+            }
+            const projObj = {
+              ObjectId: project.ProjectObjectId,
+              Id: project.ProjectId,
+              Name: project.ProjectName
+            };
+            const projectReport = await handleProject(
+              settings.Settings, db, logger, p6Client,
+              tempActualUDFTypeObjectId, resourceMap, projObj, false, true
+            );
+            if (projectReport) groups.push({ project: projectReport, baselines: baselineReports });
+          } catch (error) {
+            logger.error({ label: `${project.ProjectId}`, message: `${error}` });
+            groups.push({
+              project: {
+                projectObjectId: project.ProjectObjectId,
+                projectId: project.ProjectId ?? '',
+                projectName: project.ProjectName ?? '',
+                isBaseline: false,
+                assignmentCount: 0,
+                periodActualsCount: 0,
+                warnings: [],
+                error: `${error}`
+              },
+              baselines: []
+            });
+          }
+        }
+      }
+
+      printDryRunPlan(groups, validationLines, p6Settings);
+      return;
+    }
 
     // Phase 1: check for in-progress entries before any P6 calls.
     const resumeResult = await checkForResume(db);
@@ -209,5 +338,81 @@ export function compareResourceCount(newResources: Resource[], originalResources
       "main",
       `${originalResources.length} original resources returned, but ${newResources.length} new resources returned`
     );
+  }
+}
+
+function printDryRunPlan(
+  groups: { project: DryRunProjectReport; baselines: DryRunProjectReport[] }[],
+  validationLines: string[],
+  p6Settings: Settings["P6"]
+): void {
+  const allReports = groups.flatMap((g) => [g.project, ...g.baselines]);
+  const totalProjects = groups.length;
+  const totalBaselines = groups.reduce((sum, g) => sum + g.baselines.length, 0);
+  const totalAssignments = allReports.reduce((sum, r) => sum + r.assignmentCount, 0);
+  const totalPeriodActuals = allReports.reduce((sum, r) => sum + r.periodActualsCount, 0);
+  const validationWarningCount = validationLines.filter((l) => l.startsWith('⚠')).length;
+  const projectWarningCount = allReports.reduce((sum, r) => sum + r.warnings.length, 0);
+  const totalWarnings = validationWarningCount + projectWarningCount;
+  const errorCount = allReports.filter((r) => r.error).length;
+
+  console.log('\n=== P6 Resource Transformation Utility — Dry-Run Plan ===\n');
+  console.log('Configuration:');
+  console.log(`  New Resource UDF Title  : ${p6Settings.newResourceUDFTitle}`);
+  console.log(`  Transform Project Code  : ${p6Settings.transformProjectCodeTitle} = ${p6Settings.transformProjectCodeValue}`);
+  console.log(`  Temp Actuals UDF Title  : ${p6Settings.tempActualsUDFTitle}`);
+  console.log('');
+  console.log('Validation:');
+  if (validationLines.length === 0) {
+    console.log('  ✓ Configuration valid');
+  } else {
+    for (const line of validationLines) {
+      console.log(`  ${line}`);
+    }
+  }
+  console.log('');
+  console.log(`Projects to process: ${totalProjects} (+ ${totalBaselines} baselines)\n`);
+  console.log('─'.repeat(47));
+
+  for (const group of groups) {
+    const p = group.project;
+    console.log(`PROJECT: ${p.projectId} — ${p.projectName} (ObjectId: ${p.projectObjectId})`);
+    if (p.error) {
+      console.log(`  ✗ ERROR: ${p.error}`);
+    } else {
+      console.log(`  Assignments to update   : ${p.assignmentCount}`);
+      console.log(`  Period actuals to delete: ${p.periodActualsCount}`);
+    }
+    for (const w of p.warnings) {
+      console.log(`  ⚠ ${w}`);
+    }
+    for (const b of group.baselines) {
+      console.log(`  BASELINE: ${b.projectId} — ${b.projectName} (ObjectId: ${b.projectObjectId})`);
+      if (b.error) {
+        console.log(`    ✗ ERROR: ${b.error}`);
+      } else {
+        console.log(`    Assignments to update   : ${b.assignmentCount}`);
+        console.log(`    Period actuals to delete: ${b.periodActualsCount}`);
+      }
+      for (const w of b.warnings) {
+        console.log(`    ⚠ ${w}`);
+      }
+    }
+    console.log('');
+  }
+
+  console.log('─'.repeat(47));
+  console.log('SUMMARY');
+  console.log(`  Projects        : ${totalProjects}`);
+  console.log(`  Baselines       : ${totalBaselines}`);
+  console.log(`  Assignments     : ${totalAssignments}`);
+  console.log(`  Period actuals  : ${totalPeriodActuals}`);
+  console.log(`  Warnings        : ${totalWarnings}`);
+  console.log(`  Errors          : ${errorCount}`);
+  console.log('');
+  if (errorCount > 0 || totalWarnings > 0) {
+    console.log('⚠ PLAN INCOMPLETE — errors or warnings present. Review before running without dry-run.');
+  } else {
+    console.log('No changes made. Review the plan above before running without dry-run.');
   }
 }
