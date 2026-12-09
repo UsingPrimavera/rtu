@@ -57,7 +57,7 @@ mode: repo-grounded
 
 **Complexity:** Low-Medium — flag threading through handleProject.ts; reads already separated from writes
 
-**Status:** Explored
+**Status:** Implemented (2026-12-09 — dry-run plan mode merged to `main` in PR #1)
 
 ---
 
