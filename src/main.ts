@@ -3,7 +3,7 @@ import { checkForResume } from "./checkForResume.js";
 import { createP6Client } from "./createP6Client.js";
 import { getBaselines } from "./getBaselines.js";
 import { getP6Settings } from "./getP6Settings.js";
-import { handleProject } from "./handleProject.js";
+import { handleProject, resumeResourceMap } from "./handleProject.js";
 import { openDB } from "./openDB.js";
 import { createRunOutcome, RunOutcome } from "./runOutcome.js";
 import { Settings } from "./Settings.js";
@@ -284,7 +284,8 @@ export async function main(
         }
         const proj = { ObjectId: entry.ProjectId, Id: entry.ProjectStringId, Name: entry.ProjectName };
         try {
-          await handleProject(settings.Settings, db, logger, p6Client, tempActualUDFTypeObjectId, resourceMap, proj, entry.IsBaseline);
+          const entryMap = resumeResourceMap(entry, resourceMap, logger);
+          await handleProject(settings.Settings, db, logger, p6Client, tempActualUDFTypeObjectId, entryMap, proj, entry.IsBaseline);
           logger.info({ label: `${entry.ProjectStringId}`, message: "Resume: Finished" });
         } catch (error) {
           logger.error({ label: `${entry.ProjectStringId}`, message: `${error}` });

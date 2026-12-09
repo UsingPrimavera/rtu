@@ -13,6 +13,8 @@ import { createUDFValues } from "./ws/UDFValue/createUDFValues.js";
 import { readUDFValues } from "./ws/UDFValue/readUDFValues.js";
 import { UDFValue } from "./ws/UDFValue/types.js";
 
+type ResourceMap = { ObjectId: number; newObjectId: number | undefined }[];
+
 async function writeStage(db: Low<Data>, pOId: number, stage: SagaStage): Promise<void> {
   const entry = db.data!.projects.find((p) => p.ProjectId == pOId);
   if (entry) {
@@ -28,12 +30,14 @@ export async function handleProject(
   logger,
   p6Client,
   tempActualUDFTypeObjectId: number,
-  resourceMap: { ObjectId: number; newObjectId: number | undefined }[],
+  resourceMap: ResourceMap,
   proj,
   isBaseline: boolean,
   isDryRun?: boolean
 ): Promise<DryRunProjectReport | void> {
   const pOId = proj.ObjectId;
+  //set once this run starts any P6 write for the project, so a failure afterwards keeps its curves.json entry
+  let p6WriteStarted = false;
   const projectId = proj.Id;
   logger.info({
     label: `handleProject`,
@@ -78,6 +82,11 @@ export async function handleProject(
         const raWithCurve = raWithActuals
           .filter((ra) => ra.ActualCurve !== "")
           .map((ra) => ({ ObjectId: ra.ObjectId, ActualCurve: ra.ActualCurve }));
+        //save the old-to-new pairs for the resources this project uses, so a resume swaps to the same resources (R18)
+        const usedResources = new Set(resourceAssignments.map((ra) => ra.ResourceObjectId));
+        const savedMap = resourceMap
+          .filter((r) => usedResources.has(r.ObjectId) && r.newObjectId !== undefined)
+          .map((r) => ({ ObjectId: r.ObjectId, newObjectId: r.newObjectId as number }));
         //push to db data object with saga fields
         db.data!.projects.push({
           ProjectId: pOId,
@@ -86,7 +95,8 @@ export async function handleProject(
           IsBaseline: isBaseline,
           Stage: "CURVES_SAVED",
           StageTimestamp: new Date().toISOString(),
-          ResourceAssignments: raWithCurve
+          ResourceAssignments: raWithCurve,
+          ResourceMap: savedMap
         });
         //write curves to file
         await db.write();
@@ -129,6 +139,7 @@ export async function handleProject(
           label: `${projectId} - updateRAPeriodActuals`,
           message: `updating Resource Assignment Period Actuals`
         });
+        p6WriteStarted = true;
         const updateRAPeriodActuals = await updateResourceAssignmentPeriodActuals(
           p6Client,
           raPeriodActualsToDelete
@@ -322,7 +333,38 @@ export async function handleProject(
     db.data!.projects = db.data!.projects.filter((project) => project.ProjectId !== pOId);
     await db.write();
   } catch (error) {
-
+    //a project that failed before any P6 write is not an unfinished project (KTD7), so drop its entry
+    if (!isDryRun && !p6WriteStarted) {
+      const entry = db.data!.projects.find((p) => p.ProjectId == pOId);
+      if (entry?.Stage === "CURVES_SAVED") {
+        try {
+          db.data!.projects = db.data!.projects.filter((p) => p.ProjectId !== pOId);
+          await db.write();
+          logger.info({
+            label: `${projectId}`,
+            message: "failed before any P6 change - removed from curves.json"
+          });
+        } catch (cleanupError) {
+          //keep the original error; the entry stays for a resume to sort out
+          logger.error({ label: `${projectId}`, message: `could not remove curves.json entry: ${cleanupError}` });
+        }
+      }
+    }
     throw error;
   }
+}
+
+/**
+ * The mapping a resumed project should use: the one saved in its curves.json entry (R18).
+ * Entries written by older versions have none, so they fall back to the current mapping with a warning.
+ */
+export function resumeResourceMap(entry: DataProject, currentMap: ResourceMap, logger): ResourceMap {
+  if (entry.ResourceMap && entry.ResourceMap.length > 0) {
+    return entry.ResourceMap;
+  }
+  logger.warn({
+    label: `${entry.ProjectStringId}`,
+    message: "Resume: no saved resource mapping in curves.json - using the current mapping"
+  });
+  return currentMap;
 }

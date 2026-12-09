@@ -28,4 +28,9 @@ export type DataProject = {
   Stage: SagaStage;
   StageTimestamp: string;
   ResourceAssignments: { ObjectId: number; ActualCurve: string | undefined }[];
+  /**
+   * Old-to-new resource ObjectId pairs this project started with, saved at CURVES_SAVED (R18, KTD7).
+   * A resume uses these instead of the current mapping. Missing in entries written by older versions.
+   */
+  ResourceMap?: { ObjectId: number; newObjectId: number }[];
 };
