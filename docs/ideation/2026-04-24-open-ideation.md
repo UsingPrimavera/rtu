@@ -75,7 +75,7 @@ mode: repo-grounded
 
 **Complexity:** Low (exit codes, silent drop guard) + Low-Medium (Zod validation schema)
 
-**Status:** Unexplored
+**Status:** Implemented (2026-12-09 — fail-fast contract merged to `main` in PR #4)
 
 ---
 
