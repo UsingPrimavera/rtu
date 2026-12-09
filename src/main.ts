@@ -5,6 +5,7 @@ import { getBaselines } from "./getBaselines.js";
 import { getP6Settings } from "./getP6Settings.js";
 import { handleProject } from "./handleProject.js";
 import { openDB } from "./openDB.js";
+import { createRunOutcome, RunOutcome } from "./runOutcome.js";
 import { Settings } from "./Settings.js";
 import { DryRunProjectReport } from "./types/types.js";
 import { readProjectCodeAssignments } from "./ws/Project/ProjectCodeAssignment/readProjectCodeAssignments.js";
@@ -14,7 +15,16 @@ import { readUDFTypeByTitle } from "./ws/UDFType/readUDFTypes.js";
 import { readUDFValues } from "./ws/UDFValue/readUDFValues.js";
 import { UDFValue } from "./ws/UDFValue/types.js";
 
-export async function main(logger, settings, isDryRun?: boolean) {
+/**
+ * Runs the transformation (or the dry-run plan) and returns the run outcome the exit code is decided from.
+ * Pass `outcome` to keep a reference to it if main throws.
+ */
+export async function main(
+  logger,
+  settings,
+  isDryRun?: boolean,
+  outcome: RunOutcome = createRunOutcome(!!isDryRun)
+): Promise<RunOutcome> {
   try {
     logger.info({ label: "main", message: "Started" });
 
@@ -144,13 +154,15 @@ export async function main(logger, settings, isDryRun?: boolean) {
       }
 
       printDryRunPlan(groups, validationLines, p6Settings);
-      return;
+      return outcome;
     }
 
     // Phase 1: check for in-progress entries before any P6 calls.
     const resumeResult = await checkForResume(db);
     if (resumeResult === "abort") {
-      process.exit(0);
+      logger.info({ label: "main", message: "Abort chosen — no changes made" });
+      outcome.stoppedByPrompt = true;
+      return outcome;
     }
     // Snapshot in-progress entries now (before P6 setup may trigger mutations).
     const inProgressSnapshot = resumeResult === "resume" ? [...db.data!.projects] : [];
@@ -255,6 +267,9 @@ export async function main(logger, settings, isDryRun?: boolean) {
       message: JSON.stringify(resourceMap)
     });
 
+    // From here on P6 may be changed, so the exit code depends on what is left in curves.json.
+    outcome.reachedTransformation = true;
+
     // Phase 2: if resuming, re-run handleProject for each in-progress project.
     // NEW_RESOURCE_APPLIED entries are terminal (swap already done); clean up db entry only.
     const resumedObjectIds = new Set<number>();
@@ -310,6 +325,7 @@ export async function main(logger, settings, isDryRun?: boolean) {
         logger.error({ label: `${project.ProjectId}`, message: `${error}` });
       }
     }
+    return outcome;
   } catch (error) {
     /*istanbul ignore else - hard to test but included in case some other error type appears*/
     if (error instanceof AppError) {

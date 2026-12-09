@@ -1,8 +1,10 @@
 import { jest } from "@jest/globals";
+import { readFileSync } from "fs";
 import inquirer from "inquirer";
 import { AppError } from "./AppError.js";
 import { createLogger } from "./createLogger.js";
 import { compareResourceCount, main } from "./main.js";
+import { exitCodeFor } from "./runOutcome.js";
 import { getSettings } from "./Settings.js";
 
 jest.setTimeout(60000);
@@ -31,23 +33,28 @@ test("different number of original and new resources", async () => {
   );
 });
 
-test("abort: process.exit(0) is called before any P6 calls when checkForResume returns abort", async () => {
+test("abort (R17): main returns an outcome that exits 1 and makes no P6 calls or curves.json changes", async () => {
   // @ts-ignore
   inquirer.prompt = jest.fn().mockResolvedValue({ choice: "abort" });
 
   const savedArgv = process.argv[2];
   process.argv[2] = `${process.cwd()}/tests/fixtures/abort-test`;
-
-  const exitSpy = jest.spyOn(process, "exit").mockImplementation((() => {}) as any);
+  const curvesPath = `${process.argv[2]}/curves.json`;
+  const curvesBefore = readFileSync(curvesPath, "utf8");
 
   const settings = getSettings(`${process.cwd()}/settings.yaml`);
   const logger = createLogger(settings);
-  // process.exit is a no-op mock so main continues and eventually fails on P6; suppress that error
-  await main(logger, settings).catch(() => {});
+  try {
+    // P6 is unreachable in tests, so any P6 call would make main reject rather than resolve.
+    const outcome = await main(logger, settings);
 
-  expect(exitSpy).toHaveBeenCalledWith(0);
-  exitSpy.mockRestore();
-  process.argv[2] = savedArgv;
+    expect(outcome.stoppedByPrompt).toBe(true);
+    expect(outcome.reachedTransformation).toBe(false);
+    expect(exitCodeFor(outcome, 1)).toBe(1);
+    expect(readFileSync(curvesPath, "utf8")).toBe(curvesBefore);
+  } finally {
+    process.argv[2] = savedArgv;
+  }
 });
 
 test("dry-run: checkForResume is skipped even when curves.json has in-progress entries", async () => {

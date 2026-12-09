@@ -15,13 +15,14 @@ export function createLogger(settings: Settings) {
           format: winston.format.combine(
             winston.format.timestamp({ format: "YYYY-MM-DD HH:mm:ss.SSS" }),
             logFormat
-          ),
-          handleExceptions: true
+          )
         })
       ]
     : [];
   //create winston logger to send log messages to. This is imported into other modules.
+  //uncaught errors are handled by the exit layer in index.ts, so winston must never end the process itself
   return winston.createLogger({
+    exitOnError: false,
     transports: [
       new winston.transports.File({
         level: settings?.Settings?.loggingLevel,
@@ -29,8 +30,7 @@ export function createLogger(settings: Settings) {
           winston.format.timestamp({ format: "YYYY-MM-DD HH:mm:ss.SSS" }),
           logFormat
         ),
-        filename: `${settings.Log.filepath + "/" + format(new Date(), "isoDate")}.log`,
-        handleExceptions: true
+        filename: `${settings.Log.filepath + "/" + format(new Date(), "isoDate")}.log`
       }),
       ...consoleTransport
     ]
