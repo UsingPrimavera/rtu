@@ -8,7 +8,7 @@ export function createLogger(settings: Settings) {
     ({ level, message, label, timestamp }) => `[${level}] ${timestamp} - ${label} - ${message}`
   );
   //create console transport if set in the settings file
-  const consoleTransport = settings.Settings.logToConsole == "true"
+  const consoleTransport = settings.Settings.logToConsole
     ? [
         new winston.transports.Console({
           level: settings?.Settings?.loggingLevel,

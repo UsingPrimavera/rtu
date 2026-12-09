@@ -1,5 +1,5 @@
 P6:
-  url: ws url
+  url: http://localhost:1/p6ws
   username: user
   password: pass
   databaseInstanceId: 1

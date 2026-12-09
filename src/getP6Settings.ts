@@ -6,7 +6,7 @@ import { Settings } from "./Settings.js";
 
 export async function getP6Settings(settings: Settings) {
   try {
-    if (settings.P6.password === null || settings.P6.username === null) {
+    if (settings.credentialsPromptNeeded) {
       const newP6Settings = (await getCreds(settings)).P6;
       return newP6Settings;
     } else {
