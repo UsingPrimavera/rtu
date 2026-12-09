@@ -12,9 +12,12 @@ function setPersonPresent(present: boolean) {
   process.stdin.isTTY = present as true;
   process.stdout.isTTY = present as true;
 }
+const savedKey = process.env.RES_PRIVATE_KEY;
 afterEach(() => {
   process.stdin.isTTY = savedTTY.stdin;
   process.stdout.isTTY = savedTTY.stdout;
+  if (savedKey === undefined) delete process.env.RES_PRIVATE_KEY;
+  else process.env.RES_PRIVATE_KEY = savedKey;
 });
 
 const settingsPath = `${process.cwd()}/tests/settings-test.yaml`;
@@ -72,6 +75,7 @@ test("encrypt mode with nobody present ends with outcome 1, a message, no prompt
 
 test("encrypt mode with a person present prompts and records no problem", async () => {
   setPersonPresent(true);
+  process.env.RES_PRIVATE_KEY = "test-key";
   //@ts-ignore
   inquirer.prompt = jest.fn().mockResolvedValue({ pass: "pass" });
   const logger = { error: jest.fn() };
@@ -82,3 +86,26 @@ test("encrypt mode with a person present prompts and records no problem", async 
   expect(inquirer.prompt).toHaveBeenCalledTimes(1);
   expect(outcome.startupProblems).toHaveLength(0);
 });
+
+test.each([undefined, "", "   "])(
+  "encrypt mode with RES_PRIVATE_KEY %p is a startup problem: exit 1, no prompt, no file change",
+  async (key) => {
+    setPersonPresent(true);
+    if (key === undefined) delete process.env.RES_PRIVATE_KEY;
+    else process.env.RES_PRIVATE_KEY = key;
+    //@ts-ignore
+    inquirer.prompt = jest.fn().mockResolvedValue({ pass: "pass" });
+    const logger = { error: jest.fn() };
+    const outcome = createRunOutcome(false);
+    const before = readFileSync(settingsPath, "utf8");
+
+    await runEncryptMode(settingsPath, getSettings(settingsPath), outcome, logger);
+
+    const message = "RES_PRIVATE_KEY is not set, so the password can't be encrypted. settings.yaml was not changed.";
+    expect(inquirer.prompt).not.toHaveBeenCalled();
+    expect(outcome.startupProblems).toEqual([message]);
+    expect(logger.error).toHaveBeenCalledWith({ label: "encrypt", message });
+    expect(exitCodeFor(outcome, 0)).toBe(1);
+    expect(readFileSync(settingsPath, "utf8")).toBe(before);
+  }
+);

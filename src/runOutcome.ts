@@ -131,24 +131,30 @@ export async function runWithExitLayer(
   process.on("uncaughtException", onFatal);
 
   try {
-    await run();
-  } catch (error) {
-    if (isExitPromptError(error)) {
-      // Ctrl+C at a prompt: the person chose to stop, like Abort (exit 1)
-      logger.info({ label: "exit", message: "stopped at a prompt (Ctrl+C) — no changes made" });
-      outcome.stoppedByPrompt = true;
-    } else {
-      logger.error({ label: "exit", message: `run ended with an error: ${describeError(error)}` });
-      outcome.fatalError ??= `${error}`;
+    try {
+      await run();
+    } catch (error) {
+      if (isExitPromptError(error)) {
+        // Ctrl+C at a prompt: the person chose to stop, like Abort (exit 1)
+        logger.info({ label: "exit", message: "stopped at a prompt (Ctrl+C) — no changes made" });
+        outcome.stoppedByPrompt = true;
+      } else {
+        logger.error({ label: "exit", message: `run ended with an error: ${describeError(error)}` });
+        outcome.fatalError ??= `${error}`;
+      }
     }
-  }
 
-  const code = applyExitCode();
-  logger.info({ label: "exit", message: `exit code ${code}` });
-  await new Promise<void>((resolve) => {
-    logger.on("finish", () => resolve());
-    logger.end();
-  });
-  loggerEnded = true;
-  return code;
+    const code = applyExitCode();
+    logger.info({ label: "exit", message: `exit code ${code}` });
+    await new Promise<void>((resolve) => {
+      logger.on("finish", () => resolve());
+      logger.end();
+    });
+    loggerEnded = true;
+    return code;
+  } finally {
+    // the run has settled and the logger has ended, so these listeners are no longer needed
+    process.removeListener("unhandledRejection", onFatal);
+    process.removeListener("uncaughtException", onFatal);
+  }
 }

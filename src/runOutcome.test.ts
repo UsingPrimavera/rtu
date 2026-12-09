@@ -173,6 +173,26 @@ describe("runWithExitLayer", () => {
   });
 
   const proc: any = process;
+  test("removes its process listeners once the run has settled, also after a thrown error", async () => {
+    const events = ["unhandledRejection", "uncaughtException"] as const;
+    const before = events.map((event) => proc.listenerCount(event));
+    const dir = mkdtempSync(join(tmpdir(), "rtu-"));
+    let during: number[] = [];
+
+    await runWithExitLayer(
+      async () => {
+        during = events.map((event) => proc.listenerCount(event));
+        throw new Error("boom");
+      },
+      createRunOutcome(false),
+      fakeLogger(),
+      join(dir, "curves.json")
+    );
+
+    expect(during).toEqual(before.map((n) => n + 1));
+    expect(events.map((event) => proc.listenerCount(event))).toEqual(before);
+  });
+
   describe.each(["unhandledRejection", "uncaughtException"] as const)("%s handler", (event) => {
     test("is registered by the exit layer, records a fatal error, logs it and sets a non-zero exit code", async () => {
       const logger = fakeLogger();
@@ -182,6 +202,7 @@ describe("runWithExitLayer", () => {
       // jest registers its own handlers for these events; keep them out of the way while we emit
       before.forEach((listener) => proc.removeListener(event, listener as any));
       let added: Function[] = [];
+      let afterRun: Function[] = [];
       try {
         await runWithExitLayer(
           async () => {
@@ -193,13 +214,14 @@ describe("runWithExitLayer", () => {
           logger,
           join(dir, "curves.json")
         );
+        afterRun = proc.listeners(event);
       } finally {
-        // the exit layer never removes its listeners (known leak), so remove them here
-        proc.listeners(event).forEach((listener) => proc.removeListener(event, listener as any));
         before.forEach((listener) => proc.on(event, listener as any));
       }
 
+      // active while the run is in progress, removed once it has settled
       expect(added).toHaveLength(1);
+      expect(afterRun).toEqual([]);
       expect(outcome.fatalError).toBe(event === "unhandledRejection" ? "Error: x" : "Error: y");
       expect(logger.error).toHaveBeenCalled();
       expect(JSON.stringify(logger.error.mock.calls)).toContain(event === "unhandledRejection" ? "x" : "y");

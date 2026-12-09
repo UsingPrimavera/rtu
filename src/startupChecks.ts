@@ -1,4 +1,5 @@
 import { createP6Client } from "./createP6Client.js";
+import { isPrivateKeyBlank } from "./encryption.js";
 import { getP6Settings } from "./getP6Settings.js";
 import { isExitPromptError, isInteractive } from "./isInteractive.js";
 import { Settings } from "./Settings.js";
@@ -92,6 +93,15 @@ export async function runStartupChecks(args: {
   }
 
   if (cannotLogIn) return report;
+
+  // a password from the settings file is decrypted with RES_PRIVATE_KEY; without it decrypting can't work
+  if (!settings.credentialsPromptNeeded && isPrivateKeyBlank()) {
+    problems.push(
+      "RES_PRIVATE_KEY is not set, so the P6 password in the settings file can't be decrypted. " +
+        "Set it in the environment or in the .env file next to settings.yaml."
+    );
+    return report;
+  }
 
   // login: decrypt (or ask for) the password
   let p6Settings: Settings["P6"];

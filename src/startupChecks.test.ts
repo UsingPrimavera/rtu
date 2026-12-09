@@ -99,8 +99,12 @@ const writeMocks = [
   deleteResourceAssignmentPeriodActuals
 ];
 
+// the key is only checked for being set; getP6Settings (which uses it) is mocked
+const savedEnv = { key: process.env.RES_PRIVATE_KEY, stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+
 beforeEach(() => {
   jest.clearAllMocks();
+  process.env.RES_PRIVATE_KEY = "test-key";
   getP6Settings.mockImplementation(async (settings) => ({ ...settings.P6, password: "plain" }));
   createP6Client.mockReturnValue({});
   readUDFValues.mockResolvedValue(udf([[1, "NEW-ELEC"]]));
@@ -110,6 +114,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (savedEnv.key === undefined) delete process.env.RES_PRIVATE_KEY;
+  else process.env.RES_PRIVATE_KEY = savedEnv.key;
+  process.stdin.isTTY = savedEnv.stdin;
+  process.stdout.isTTY = savedEnv.stdout;
   for (const write of writeMocks) expect(write).not.toHaveBeenCalled();
 });
 
@@ -261,4 +269,35 @@ test("R22: no projects marked for transformation is a warning, not a problem", a
 
   expect(report.problems).toEqual([]);
   expect(report.warnings).toEqual([expect.stringContaining("no projects are marked")]);
+});
+
+test.each([undefined, "", "  "])(
+  "a settings-file password with RES_PRIVATE_KEY %p is a problem naming the key; nothing is decrypted or read from P6",
+  async (key) => {
+    if (key === undefined) delete process.env.RES_PRIVATE_KEY;
+    else process.env.RES_PRIVATE_KEY = key;
+
+    const report = await runStartupChecks({ settings: makeSettings(), logger: makeLogger(), unfinished: [] });
+
+    expect(report.problems).toEqual([expect.stringContaining("RES_PRIVATE_KEY is not set")]);
+    expect(getP6Settings).not.toHaveBeenCalled();
+    expect(createP6Client).not.toHaveBeenCalled();
+    expect(readUDFValues).not.toHaveBeenCalled();
+  }
+);
+
+test("credentials typed at the prompt don't need RES_PRIVATE_KEY", async () => {
+  delete process.env.RES_PRIVATE_KEY;
+  process.stdin.isTTY = true;
+  process.stdout.isTTY = true;
+  getP6Settings.mockImplementationOnce(async (settings) => ({ ...settings.P6, password: "typed" }));
+
+  const report = await runStartupChecks({
+    settings: makeSettings({ credentialsPromptNeeded: true }),
+    logger: makeLogger(),
+    unfinished: []
+  });
+
+  expect(getP6Settings).toHaveBeenCalledTimes(1);
+  expect(report.problems).toEqual([]);
 });
