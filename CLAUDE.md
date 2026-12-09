@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This is the P6 Resource Transformation Utility (RTU), a Node.js CLI application that transforms resource assignments in Oracle Primavera P6 projects via P6 Web Services. The tool swaps one resource for another while preserving actual units, handling period actuals, and maintaining manual actual curves.
 
+Use the Compound Engineering plugin when working when working on this repository.
+
 ## Key Commands
 
 ### Development
