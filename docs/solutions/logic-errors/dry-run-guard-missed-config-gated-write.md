@@ -1,4 +1,5 @@
 ---
+last_updated: 2026-12-09
 title: Dry-run early return missed a settings-gated P6 write in handleProject
 date: 2026-12-09
 category: logic-errors
@@ -34,44 +35,44 @@ Dry-run mode must not write to P6 or to `curves.json`. The design put one early 
 
 ## Solution
 
-There are two guards and two early returns in `handleProject`, plus a stub `db` in `main`:
+There are two guards and two early returns in `handleProject`, plus a dry-run path in `main` that has no way to write `curves.json`:
 
-1. Saving curves is wrapped in `if (!isDryRun)` (`src/handleProject.ts:72`). It cannot sit after the early return because the period-actuals read comes later.
-2. The settings-gated write needs its own condition (`src/handleProject.ts:125`):
+1. Saving curves is wrapped in `if (!isDryRun)` (`src/handleProject.ts:95`). It cannot sit after the early return because the period-actuals read comes later.
+2. The settings-gated write needs its own condition (`src/handleProject.ts:154`):
 
    ```ts
-   // before
+   // before (PR #1)
    if (settings.updatePeriods == "true") {
-   // after
+   // after PR #1
    if (settings.updatePeriods == "true" && !isDryRun) {
+   // current, now that settings are validated into real booleans (PR #4)
+   if (settings.updatePeriods && !isDryRun) {
    ```
 
-3. Early return with the report, after the period-actuals read and before `writeStage` and the delete (`src/handleProject.ts:142`).
-4. A second early return for projects with no matching assignments (`src/handleProject.ts:167`). These projects skip the `if (resourceAssignments.length > 0)` block, so without this return they would run the later SOAP writes.
+3. Early return with the report, after the period-actuals read and before `writeStage` and the delete (`src/handleProject.ts:172`).
+4. A second early return for projects with no matching assignments (`src/handleProject.ts:197`). These projects skip the `if (resourceAssignments.length > 0)` block, so without this return they would run the later SOAP writes.
 
-In `main`, a dry-run gets an in-memory stub in place of the real `db` (`src/main.ts:21-23`):
+In `main`, a dry-run branches into its own function before `openDB` is ever called (`src/main.ts:41`, `dryRun` at `src/main.ts:252`). It reads unfinished `curves.json` entries with `readProjectsReadOnly` (`src/openDB.ts`), a plain file read with no write path, and passes `handleProject` an in-memory stub `db` (`src/main.ts:277`):
 
 ```ts
-const db = isDryRun
-  ? ({ data: { projects: [] }, write: async () => {} } as any)
-  : await openDB(`${process.argv[2] || process.cwd()}/curves.json`);
+const db = { data: { projects: [] }, write: async () => {} } as any;
 ```
 
-The fixes were merged to `main` in PR #1 (https://github.com/UsingPrimavera/rtu/pull/1) on 2026-12-09.
+The fixes were merged to `main` in PR #1 (https://github.com/UsingPrimavera/rtu/pull/1) on 2026-12-09. PR #4 (https://github.com/UsingPrimavera/rtu/pull/4) later added the read-only `curves.json` read and the boolean settings.
 
 ## Why This Works
 
 `handleProject` mixes reads and writes in one function. One early return protects only the writes that come after it. Any write that runs before the return, including one that only runs when a setting is on, needs its own `!isDryRun` check. The `updatePeriods` write has to come before the delete: the code comment says deleting period actuals can fail if they aren't updated first. So it can't simply be moved after the return.
 
-`updatePeriods` is compared as a string (`== "true"`). This is correct because `getSettings` parses YAML with the `failsafe` schema (`src/Settings.ts:39`), which returns every value as a string.
+`updatePeriods` is a real boolean. `getSettings` still parses YAML with the `failsafe` schema, which returns every value as a string (`src/Settings.ts:52`), but `validateSettings` converts it before any run starts (`src/validateSettings.ts:41`). A string `"false"` reaching this check would be truthy, so code that calls `handleProject` must pass validated settings.
 
-The stub `db` means a dry-run never reads `curves.json` and has no `write` that does anything. Even if a guard is missed later, the dry-run cannot change local recovery data.
+A dry-run only reads `curves.json`, through a function with no write path, and gives `handleProject` a stub `db` whose `write` does nothing. Even if a guard is missed later, the dry-run cannot change local recovery data.
 
 ## Prevention
 
-- **When you add or move any write in `handleProject`**, check whether it runs before the dry-run return at `src/handleProject.ts:142` or on the no-assignments path before `:167`. If it does, give it its own `!isDryRun` check. Writes include `create*`, `update*` and `delete*` calls under `src/ws/`, plus `db.write()` and `writeStage`.
+- **When you add or move any write in `handleProject`**, check whether it runs before the dry-run return at `src/handleProject.ts:172` or on the no-assignments path before `:197`. If it does, give it its own `!isDryRun` check. Writes include `create*`, `update*` and `delete*` calls under `src/ws/`, plus `db.write()` and `writeStage`. The failure-path cleanup that removes a project's `curves.json` entry (`src/handleProject.ts:357`) is one such write, and is guarded the same way.
 - **Check every settings-gated branch with the setting turned on.** The default settings won't reach them.
-- **Add a test for dry-run with `updatePeriods: "true"`.** Mock the `src/ws/` modules and assert that no update, delete or create function is called. Today `src/handleProject.test.ts:17` ("dry-run error test") fails at the first read, before any dry-run check runs, so it doesn't cover this (code-review finding R5).
+- **Keep the dry-run no-write tests passing.** `src/main.test.ts` runs dry-runs with `updatePeriods: true` and the `src/ws/` modules mocked, and asserts that no create, update or delete call is made, `db.write` is never called, and `curves.json` is byte-for-byte unchanged. Add any new write function to that test's list of write mocks.
 - **Don't give dry-run access to real state.** Pass it a stub or read-only object rather than the real one plus a promise not to write.
 
 ## Related Issues
