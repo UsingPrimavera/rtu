@@ -57,7 +57,7 @@ const db = isDryRun
   : await openDB(`${process.argv[2] || process.cwd()}/curves.json`);
 ```
 
-The fixes are on branch `feat/dry-run-plan-mode`, in PR #1 (https://github.com/UsingPrimavera/rtu/pull/1). That PR was open and unmerged as of 2026-12-09.
+The fixes were merged to `main` in PR #1 (https://github.com/UsingPrimavera/rtu/pull/1) on 2026-12-09.
 
 ## Why This Works
 
